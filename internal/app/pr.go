@@ -813,7 +813,7 @@ func newPRMergeCmd(s *appState) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&strategy, "strategy", "merge_commit", "merge_commit | squash | fast_forward")
+	f.StringVar(&strategy, "strategy", "", "merge_commit | squash | fast_forward (default: repository strategy on Data Center, merge_commit on Cloud)")
 	f.StringVar(&message, "message", "", "merge commit message; literal \\n \\t \\r are decoded to real newlines/tabs")
 	f.BoolVar(&closeSourceBranch, "close-source-branch", false, "close the source branch after merging")
 	f.BoolVar(&dryRun, "dry-run", false, "preview the HTTP request without sending it")

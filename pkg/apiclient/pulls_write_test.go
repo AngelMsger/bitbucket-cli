@@ -370,6 +370,7 @@ func TestCreatePRDataCenterForkNeedsTarget(t *testing.T) {
 // branch (from the PR's fromRef, honoring a fork) after a successful merge.
 func TestMergePRDataCenterCloseSourceBranch(t *testing.T) {
 	var deletePath string
+	var deleted map[string]any
 	c := newWriteTestClient(t, FlavorDataCenter, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -378,7 +379,7 @@ func TestMergePRDataCenterCloseSourceBranch(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": 3, "version": 2,
 				"fromRef": map[string]any{
-					"displayId":  "feature",
+					"displayId": "feature/one", "latestCommit": "merged-tip",
 					"repository": map[string]any{"slug": "repo", "project": map[string]any{"key": "FORK"}},
 				},
 			})
@@ -386,12 +387,15 @@ func TestMergePRDataCenterCloseSourceBranch(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": 3, "version": 3, "state": "MERGED",
 				"fromRef": map[string]any{
-					"displayId":  "feature",
+					"displayId": "feature/one", "latestCommit": "merged-tip",
 					"repository": map[string]any{"slug": "repo", "project": map[string]any{"key": "FORK"}},
 				},
 			})
 		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/branch-utils/"):
-			deletePath = r.URL.String()
+			deletePath = r.URL.RequestURI()
+			if err := json.NewDecoder(r.Body).Decode(&deleted); err != nil {
+				t.Error(err)
+			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)
@@ -406,8 +410,8 @@ func TestMergePRDataCenterCloseSourceBranch(t *testing.T) {
 	if deletePath == "" {
 		t.Fatal("expected a source-branch DELETE after merge")
 	}
-	if !strings.Contains(deletePath, "/projects/FORK/repos/repo/branches") || !strings.Contains(deletePath, "name=feature") {
-		t.Errorf("delete path = %q; want the fork branch feature", deletePath)
+	if deletePath != "/rest/branch-utils/1.0/projects/FORK/repos/repo/branches" || deleted["name"] != "refs/heads/feature/one" || deleted["dryRun"] != false || deleted["endPoint"] != "merged-tip" {
+		t.Errorf("unexpected fork branch delete: %s %+v", deletePath, deleted)
 	}
 }
 

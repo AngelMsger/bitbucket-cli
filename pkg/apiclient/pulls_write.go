@@ -358,11 +358,12 @@ func mergedBranchCleanupError(derr error, req MergePRReq, pr dcPR) error {
 func (c *apiClient) dcDeleteSourceBranch(ctx context.Context, pr dcPR) error {
 	src := pr.FromRef
 	repo := RepoRef{Workspace: src.Repository.Project.Key, Slug: src.Repository.Slug}
-	if repo.Workspace == "" || repo.Slug == "" || src.DisplayID == "" {
+	if repo.Workspace == "" || repo.Slug == "" || src.DisplayID == "" || src.LatestCommit == "" {
 		return cerrors.New(cerrors.CategoryInternal, "PR_NO_SOURCE_REF",
 			"could not resolve the source branch from the merged PR")
 	}
-	return c.DeleteBranch(ctx, DeleteBranchReq{Repo: repo, Name: src.DisplayID})
+	// DisplayID is a short branch name, including when the name itself starts with refs/.
+	return c.deleteBranch(ctx, DeleteBranchReq{Repo: repo, Name: "refs/heads/" + src.DisplayID}, src.LatestCommit)
 }
 
 func (c *apiClient) buildMergePR(ctx context.Context, req MergePRReq) (method, path string, payload any, err error) {
@@ -415,7 +416,7 @@ func normalizeCloudStrategy(s string) string {
 
 func normalizeDCStrategy(s string) string {
 	switch s {
-	case "merge_commit", "merge", "":
+	case "merge_commit", "merge":
 		return "no-ff"
 	case "squash":
 		return "squash"
@@ -471,8 +472,8 @@ func (c *apiClient) DescribeWrite(ctx context.Context, op any) (WriteRequestPlan
 		m, p, body := c.buildCreateBranch(v)
 		return WriteRequestPlan{Method: m, URL: c.baseURL + p, Payload: body}, nil
 	case DeleteBranchReq:
-		m, p := c.buildDeleteBranch(v)
-		return WriteRequestPlan{Method: m, URL: c.baseURL + p}, nil
+		m, p, body := c.buildDeleteBranch(v, "")
+		return WriteRequestPlan{Method: m, URL: c.baseURL + p, Payload: body}, nil
 	case AddPRCommentReq:
 		if err := checkRepoRef(v.Repo); err != nil {
 			return WriteRequestPlan{}, err

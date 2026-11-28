@@ -357,7 +357,8 @@ func (c *apiClient) httpError(resp *http.Response) error {
 	cat := cerrors.FromHTTPStatus(resp.StatusCode)
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 	msg := fmt.Sprintf("Bitbucket returned HTTP %d", resp.StatusCode)
-	if detail := extractAPIMessage(snippet); detail != "" {
+	detail, exception := apiErrorDetail(snippet)
+	if detail != "" {
 		msg += ": " + detail
 	}
 	code := "HTTP_" + http.StatusText(resp.StatusCode)
@@ -368,7 +369,17 @@ func (c *apiClient) httpError(resp *http.Response) error {
 		// A read's 3xx (a 304, say) keeps its own code, as in 0.28.0.
 		code = "HTTP_REDIRECTED"
 	}
+	permission401 := c.flavor == FlavorDataCenter && resp.StatusCode == http.StatusUnauthorized &&
+		exception == "com.atlassian.bitbucket.AuthorisationException" &&
+		!strings.EqualFold(resp.Header.Get("X-AUSERNAME"), "anonymous")
+	if permission401 {
+		cat = cerrors.CategoryPermission
+	}
 	e := cerrors.New(cat, code, msg).WithHTTPStatus(resp.StatusCode)
+	if permission401 {
+		e = e.WithHint("Data Center denied access to this resource. Verify the active identity, token permissions and repository access.").
+			WithNextSteps("bitbucket-cli whoami", "Check the account and token permissions for this repository and action.")
+	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		// The kit's transport returns a redirect it does not follow: a
 		// write's, a 304, or the tenth hop of a read. The kit's redirect rule
@@ -389,25 +400,22 @@ func sentAWrite(req *http.Request) bool {
 	return req != nil && req.Method != "" && req.Method != http.MethodGet && req.Method != http.MethodHead
 }
 
-// extractAPIMessage best-effort extracts a human message from a Bitbucket JSON
-// error body. Cloud returns {"error": {"message": "..."}}; Data Center returns
-// {"errors": [{"message": "...", "exceptionName": "..."}]}.
-func extractAPIMessage(raw []byte) string {
-	var cloud struct {
+// apiErrorDetail reads the Cloud or Data Center error envelope.
+func apiErrorDetail(raw []byte) (message, exception string) {
+	var data struct {
 		Error struct {
 			Message string `json:"message"`
 		} `json:"error"`
-	}
-	if json.Unmarshal(raw, &cloud) == nil && cloud.Error.Message != "" {
-		return cloud.Error.Message
-	}
-	var dc struct {
 		Errors []struct {
-			Message string `json:"message"`
+			Message       string `json:"message"`
+			ExceptionName string `json:"exceptionName"`
 		} `json:"errors"`
 	}
-	if json.Unmarshal(raw, &dc) == nil && len(dc.Errors) > 0 && dc.Errors[0].Message != "" {
-		return dc.Errors[0].Message
+	if json.Unmarshal(raw, &data) != nil {
+		return "", ""
 	}
-	return ""
+	if data.Error.Message != "" || len(data.Errors) == 0 {
+		return data.Error.Message, ""
+	}
+	return data.Errors[0].Message, data.Errors[0].ExceptionName
 }

@@ -123,7 +123,7 @@ bitbucket-cli pr approve <ref>...            # approve one or more PRs ('-' stdi
 bitbucket-cli pr unapprove <ref>             # withdraw an approval
 bitbucket-cli pr request-changes <ref>       # request-changes / needs-work vote (--withdraw)
 bitbucket-cli pr decline <ref>...            # close without merging (needs --yes)
-bitbucket-cli pr merge <ref>                 # merge (--strategy, needs --yes)
+bitbucket-cli pr merge <ref>                 # merge (DC repository strategy by default, needs --yes)
 bitbucket-cli comment list --pr <ref>        # PR comments (--unresolved, --tasks; includes is_self, is_ai_attributed, author_kind)
 bitbucket-cli comment add --pr <ref>         # comment (--inline <path>:<line>, --reply-to <id>)
 bitbucket-cli comment update <comment-id>    # edit a comment (--pr <ref>)

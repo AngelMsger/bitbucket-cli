@@ -477,3 +477,33 @@ func TestCreatePRDefaultReviewerFailureParity(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeStrategyPayload(t *testing.T) {
+	for _, tc := range []struct {
+		flavor         Flavor
+		strategy, want string
+	}{
+		{FlavorDataCenter, "", `{"version":7}`},
+		{FlavorDataCenter, "merge_commit", `{"strategyId":"no-ff","version":7}`},
+		{FlavorDataCenter, "squash", `{"strategyId":"squash","version":7}`},
+		{FlavorCloud, "", `{"merge_strategy":"merge_commit"}`},
+		{FlavorCloud, "squash", `{"merge_strategy":"squash"}`},
+	} {
+		t.Run(string(tc.flavor)+"/"+tc.strategy, func(t *testing.T) {
+			c := newWriteTestClient(t, tc.flavor, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || tc.flavor != FlavorDataCenter {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				}
+				_, _ = w.Write([]byte(`{"version":7}`))
+			}))
+			plan, err := c.DescribeWrite(context.Background(), MergePRReq{Repo: writeTestRepo, ID: 3, Strategy: tc.strategy})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(plan.Payload)
+			if err != nil || string(raw) != tc.want {
+				t.Fatalf("payload = %s, %v; want %s", raw, err, tc.want)
+			}
+		})
+	}
+}

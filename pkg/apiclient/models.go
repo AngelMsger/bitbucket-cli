@@ -354,9 +354,10 @@ type DeclinePRReq struct {
 }
 
 // MergePRReq merges a PR. Strategy values:
-//   - merge_commit: --no-ff merge commit (Cloud "merge_commit", DC "merge-commit")
+//   - empty: use the repository default on Data Center and merge_commit on Cloud
+//   - merge_commit: --no-ff merge commit (Cloud "merge_commit", DC "no-ff")
 //   - squash:       single squashed commit
-//   - fast_forward: fast-forward when possible (Cloud "fast_forward", DC "ff")
+//   - fast_forward: fast-forward when possible (Cloud "fast_forward", DC "ff-only")
 type MergePRReq struct {
 	Repo              RepoRef
 	ID                int

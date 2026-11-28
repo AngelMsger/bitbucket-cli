@@ -182,5 +182,15 @@ func contextConfig(nc NamedContext) Config {
 	return c
 }
 
+// ClientFlavor reuses a Data Center detection for the configured service.
+// Older clients also cached Cloud on arbitrary hosts after generic gateway
+// denials. Leave those in auto so the client can correct the route.
+func (c Config) ClientFlavor() string {
+	if (c.Flavor == FlavorAuto || c.Flavor == "") && c.DetectedFlavor == FlavorDataCenter {
+		return FlavorDataCenter
+	}
+	return c.Flavor
+}
+
 // FieldCredentialURL is the provenance key for the acquisition page.
 const FieldCredentialURL = fieldCredentialURL

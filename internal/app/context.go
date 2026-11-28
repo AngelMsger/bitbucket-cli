@@ -102,7 +102,7 @@ func (s *appState) newClient(ctx context.Context) (apiclient.Client, error) {
 	}
 	client, _, err := apiclient.Build(ctx, apiclient.BuildParams{
 		BaseURL:       cfg.BaseURL,
-		Flavor:        cfg.Flavor,
+		Flavor:        cfg.ClientFlavor(),
 		AuthDecorator: cred.Decorator(),
 		Timeout:       cfg.Defaults.Timeout,
 		MaxRetries:    cfg.Defaults.MaxRetries,

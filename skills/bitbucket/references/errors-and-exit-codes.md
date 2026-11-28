@@ -23,8 +23,8 @@ The process exit code matches the category:
 | 1    | `internal`     | An unexpected client-side error.                                                 |
 | 2    | `usage`        | A flag/argument was malformed (e.g. bad PR ref, missing `--yes`).                |
 | 3    | `config`       | Configuration/credential resolution failed; inspect `code` and `recovery`.       |
-| 4    | `auth`         | 401 from Bitbucket. The server rejected the resolved credential.                 |
-| 5    | `permission`   | 403 from Bitbucket, **or** `READONLY_BLOCKED` from local read-only mode.         |
+| 4    | `auth`         | Credential rejected, including ordinary HTTP 401.                 |
+| 5    | `permission`   | HTTP 403, Data Center authorization denial (401), or local `READONLY_BLOCKED`.         |
 | 6    | `not_found`    | 404 — the workspace, repo, PR, branch or commit does not exist for this user.    |
 | 7    | `rate_limit`   | 429 — back off; `retryable=true` for a read (a write: see below).                |
 | 8    | `network`      | DNS/TLS/socket failure; `retryable=true` for a read (a write: see below).        |
@@ -93,7 +93,7 @@ The process exit code matches the category:
   `--allow-writes` (`bitbucket-cli --allow-writes <subcommand>`) only when
   local read-only config is active and the write is authorized; `--dry-run`
   remains available. See `safety-modes.md`.
-- **`permission` `HTTP_Forbidden` / HTTP 403 on a PR action** → distinguish
+- **`permission` on a PR action (403 or Data Center 401)** → distinguish
   token scope, account rights and deployment policy. For an authorized Data
   Center action, try the same user's existing browser session when available.
   Follow [PR permissions and recovery](pr-permissions.md), including state
