@@ -125,7 +125,7 @@ func TestMergeBranchCleanupKeepsTheDeleteOutcome(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fromRef := map[string]any{
-				"displayId":  "feature",
+				"displayId": "feature", "latestCommit": "merged-tip",
 				"repository": map[string]any{"slug": "repo", "project": map[string]any{"key": "FORK"}},
 			}
 			c := newWriteTestClient(t, FlavorDataCenter, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

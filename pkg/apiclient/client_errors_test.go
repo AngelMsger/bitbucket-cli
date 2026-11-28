@@ -59,3 +59,30 @@ func TestHTTPConflictPreservesReason(t *testing.T) {
 		}
 	}
 }
+
+func TestUnauthorizedCategory(t *testing.T) {
+	const authorization = `{"errors":[{"message":"Access denied","exceptionName":"com.atlassian.bitbucket.AuthorisationException"}]}`
+	for _, tc := range []struct {
+		name           string
+		flavor         Flavor
+		body, username string
+		want           cerrors.Category
+	}{
+		{"DC permission", FlavorDataCenter, authorization, "alice", cerrors.CategoryPermission},
+		{"DC permission without identity header", FlavorDataCenter, authorization, "", cerrors.CategoryPermission},
+		{"anonymous", FlavorDataCenter, authorization, "anonymous", cerrors.CategoryAuth},
+		{"bad credentials", FlavorDataCenter, `{"errors":[{"message":"Access denied","exceptionName":"com.atlassian.bitbucket.auth.AuthenticationException"}]}`, "", cerrors.CategoryAuth},
+		{"gateway", FlavorDataCenter, "Access denied", "", cerrors.CategoryAuth},
+		{"Cloud", FlavorCloud, authorization, "", cerrors.CategoryAuth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := apiClient{flavor: tc.flavor}
+			resp := &http.Response{StatusCode: 401, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}
+			resp.Header.Set("X-AUSERNAME", tc.username)
+			ce := cerrors.AsCLIError(c.httpError(resp))
+			if ce.Category != tc.want || ce.Code != "HTTP_Unauthorized" || ce.HTTPStatus != 401 || ce.Retryable || !strings.Contains(ce.Message, "401") {
+				t.Fatalf("unexpected error: %+v", ce)
+			}
+		})
+	}
+}

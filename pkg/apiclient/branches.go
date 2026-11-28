@@ -142,21 +142,26 @@ func (c *apiClient) buildCreateBranch(req CreateBranchReq) (method, path string,
 
 // DeleteBranch removes a branch.
 func (c *apiClient) DeleteBranch(ctx context.Context, req DeleteBranchReq) error {
+	return c.deleteBranch(ctx, req, "")
+}
+
+func (c *apiClient) deleteBranch(ctx context.Context, req DeleteBranchReq, endPoint string) error {
 	if err := checkRepoRef(req.Repo); err != nil {
 		return err
 	}
-	method, path := c.buildDeleteBranch(req)
-	return c.doWriteJSON(ctx, method, path, nil, nil, nil, branchWriteTarget(req.Repo, req.Name))
+	method, path, payload := c.buildDeleteBranch(req, endPoint)
+	return c.doWriteJSON(ctx, method, path, nil, payload, nil, branchWriteTarget(req.Repo, req.Name))
 }
 
-func (c *apiClient) buildDeleteBranch(req DeleteBranchReq) (method, path string) {
+func (c *apiClient) buildDeleteBranch(req DeleteBranchReq, endPoint string) (method, path string, payload any) {
 	if c.flavor == FlavorCloud {
-		method = "DELETE"
-		path = c.branchesPath(req.Repo) + "/" + url.PathEscape(req.Name)
-		return
+		return "DELETE", c.branchesPath(req.Repo) + "/" + url.PathEscape(req.Name), nil
 	}
-	method = "DELETE"
 	path = "/rest/branch-utils/1.0/projects/" + url.PathEscape(req.Repo.Workspace) +
-		"/repos/" + url.PathEscape(req.Repo.Slug) + "/branches?name=" + url.QueryEscape(req.Name)
-	return
+		"/repos/" + url.PathEscape(req.Repo.Slug) + "/branches"
+	body := map[string]any{"name": branchRefID(req.Name), "dryRun": false}
+	if endPoint != "" {
+		body["endPoint"] = endPoint
+	}
+	return "DELETE", path, body
 }

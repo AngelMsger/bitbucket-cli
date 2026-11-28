@@ -130,7 +130,7 @@ permission failures, use [PR permissions and recovery](pr-permissions.md).
   maps it to the optional decline comment. Its `--dry-run` reads the current PR
   version and previews the same versioned request shape used by execution.
 - Merge: `bitbucket-cli pr merge <ref> --strategy <merge_commit|squash|fast_forward> --yes`.
-  Run with `--dry-run` first to preview the request body. Add
+  Omit `--strategy` for the repository default on Data Center or `merge_commit` on Cloud. Preview with `--dry-run`. Add
   `--close-source-branch` to delete the source branch on merge — native on
   Cloud, emulated on Data Center via a follow-up branch delete after the merge.
   If only that delete fails, the PR is merged: `PR_MERGED_BRANCH_KEPT` means

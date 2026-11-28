@@ -391,6 +391,10 @@ assert_exit      "pr decline needs --yes -> 2" 2 \
                                              "${CLI[@]}" pr decline PROJ/demo/1 </dev/null
 assert_contains  "pr merge --dry-run"        '"method": "POST"' \
                                              "${CLI[@]}" pr merge PROJ/demo/1 --dry-run
+assert_contains  "auto merge uses Data Center behind a gateway" '/rest/api/1.0/projects/PROJ/repos/demo/pull-requests/1/merge?version=' \
+                                             "${CLI[@]}" --flavor auto pr merge PROJ/demo/1 --dry-run
+assert_not_contains "DC merge uses repository strategy by default" 'strategyId' \
+                                             "${CLI[@]}" pr merge PROJ/demo/1 --dry-run
 assert_contains  "comment add --dry-run"     '"method": "POST"' \
                                              "${CLI[@]}" comment add --pr PROJ/demo/1 --content "x" --dry-run
 assert_contains  "comment react --dry-run (DC 7.7+ reaction)" 'comment-likes/latest/projects/PROJ/repos/demo/pull-requests/1/comments/101/reactions/thumbsup' \

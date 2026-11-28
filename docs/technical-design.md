@@ -66,6 +66,7 @@ the site root):
 | Update PR metadata | `PUT .../pullrequests/{id}` accepts partial metadata; omit `reviewers` to preserve them | `PUT .../pull-requests/{id}` requires the current `version` and treats `reviewers` as a complete replacement set; the client fetches and round-trips both |
 | Request changes | `POST` / `DELETE .../pullrequests/{id}/request-changes` | `PUT .../pull-requests/{id}/participants/{userSlug}` with `NEEDS_WORK`; withdrawal reads the caller's current vote and only sets `UNAPPROVED` for a confirmed Needs Work state, otherwise returning `PR_NO_CHANGE_REQUEST`. Preview and execution share the guard and identity lookup |
 | Composite review (`pr review`) | Two-phase client orchestration shared across flavors: Phase 1 verifies `--expected-source-commit` (`PR_HEAD_MOVED`) and resolves all inline anchors (retrying file-scoped diffs on truncated aggregate files); Phase 2 posts comments sequentially, rechecks `source.commit` immediately before voting (leaving the vote unapplied on drift), and returns partial results (`posted_comments`, `failed_item`, `vote_applied`) with `REVIEW_PARTIAL_FAILURE` on error or drift (Cloud lacks a commit-pinned vote endpoint) | Same two-phase client orchestration; uses DC anchor shapes and `PUT .../participants/{userSlug}` with `lastReviewedCommit` for both `APPROVED` and `NEEDS_WORK` so the server rejects stale votes |
+| Merge PR | Defaults to `merge_commit` | Sends the current PR version and leaves strategy selection to the repository unless requested. Optional source cleanup deletes the fork or origin branch with its full ref and merged tip in the JSON body |
 | Decline PR | `POST .../pullrequests/{id}/decline` with `message` | `POST .../pull-requests/{id}/decline?version=N` with `version` and optional `comment`; preview and execution share the version-reading builder |
 | PR diff (whole) | `GET .../pullrequests/{id}/diff` (text) | `GET .../pull-requests/{id}/diff` (JSON hunks; `Accept: text/plain` for raw text) |
 | PR diff (per file) | `GET .../pullrequests/{id}/diff?path=` | `GET .../pull-requests/{id}/diff/{path}` |
@@ -90,9 +91,12 @@ verbatim because the next offset is not guaranteed to equal `start + limit`
 or `start + size`. `pagination.go`'s `FetchPage[T]` plus `CollectAll` abstract
 both behind one callback.
 
-**Flavor detection**: explicit `--flavor` / config wins; otherwise URL
-heuristics (host `*.bitbucket.org` → cloud); otherwise `auto` probes
-`/2.0/user` vs `/rest/api/1.0/application-properties`.
+An explicit flavor selects the API. In auto mode, the CLI reuses a cached Data
+Center result for the same service and recognizes Bitbucket Cloud hosts. On
+other hosts it checks for Data Center application properties or a Cloud user
+record. Older Cloud detections on custom hosts are rechecked because gateways
+can deny every path. When neither probe identifies the service, set
+`--flavor datacenter` or `--flavor cloud`.
 
 **Feature support differences live in one table**:
 `pkg/apiclient/capability.go` lists every capability whose support differs
@@ -433,9 +437,13 @@ mirrors this distinction with per-check `status` and optional
 `recovery_scope` fields.
 
 Categories: `usage config auth permission not_found conflict rate_limit
-network server parse internal`. `extractAPIMessage` extracts the human
+network server parse internal`. The client extracts the human
 message from both Cloud's `{"error":{"message":"..."}}` and DC's
 `{"errors":[{"message":"..."}]}` shapes.
+
+On Data Center, HTTP 401 with `com.atlassian.bitbucket.AuthorisationException`
+reports a permission denial and preserves the HTTP status and server message.
+An explicitly anonymous response or an ordinary HTTP 401 uses the auth category.
 
 HTTP 409 retains that server message with `code=HTTP_Conflict`,
 `category=conflict`, and `retryable=false`. Default guidance asks callers to

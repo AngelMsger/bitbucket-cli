@@ -29,6 +29,16 @@
   `failed_item`, `vote_applied`) on stdout before returning non-retryable
   `REVIEW_PARTIAL_FAILURE` on failure or head drift.
 
+### Fixed
+
+- Auto detection recognizes Data Center behind gateways that require login on
+  Cloud routes. An ambiguous gateway response leads to an explicit flavor
+  choice. A Data Center authorization denial keeps HTTP 401 and reports
+  `permission` (exit 5). Ordinary credential rejections still use exit 4.
+- Data Center PR merges use the repository strategy when `--strategy` is
+  omitted. Branch deletion sends the full ref in JSON, and post-merge cleanup
+  checks the merged source commit so a newly advanced branch is preserved.
+
 ### Changed
 
 - `pr fetch` and `pr checkout` now inspect `git remote -v` and verify

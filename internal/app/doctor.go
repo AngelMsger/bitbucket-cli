@@ -107,7 +107,7 @@ func runDoctor(s *appState, skipUpdate bool) doctorReport {
 		var err error
 		client, _, err = apiclient.Build(ctx, apiclient.BuildParams{
 			BaseURL:       cfg.BaseURL,
-			Flavor:        cfg.Flavor,
+			Flavor:        cfg.ClientFlavor(),
 			AuthDecorator: cred.Decorator(),
 			Timeout:       cfg.Defaults.Timeout,
 			MaxRetries:    cfg.Defaults.MaxRetries,
@@ -119,7 +119,10 @@ func runDoctor(s *appState, skipUpdate bool) doctorReport {
 		} else {
 			info, pingErr := client.Ping(ctx)
 			reachable = pingErr == nil
-			rejected = pingErr != nil && cerrors.AsCLIError(pingErr).HTTPStatus == 401
+			if pingErr != nil {
+				ce := cerrors.AsCLIError(pingErr)
+				rejected = ce.Category == cerrors.CategoryAuth && ce.HTTPStatus == 401
+			}
 			checks = append(checks, doctorCheck{
 				Name: "connectivity", OK: reachable, Status: doctor.Status(pingErr),
 				Detail: pick(reachable,

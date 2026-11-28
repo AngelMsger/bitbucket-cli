@@ -74,6 +74,11 @@ func appendLine(path, line string) error {
 func routes() http.Handler {
 	mux := http.NewServeMux()
 
+	// A gateway can require login even for a Cloud route that does not exist.
+	mux.HandleFunc("GET /2.0/user", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "sign in", http.StatusUnauthorized)
+	})
+
 	mux.HandleFunc("GET /rest/api/1.0/application-properties", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-AUSERNAME", "alice")
 		writeJSON(w, map[string]any{"version": "8.19.0", "buildNumber": "0", "displayName": "Bitbucket"})
