@@ -3,6 +3,7 @@ package app
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -26,6 +27,18 @@ func TestGitCLIChild(t *testing.T) {
 	if os.Getenv("BITBUCKET_GIT_TEST_CHILD") != "1" {
 		return
 	}
+	// macOS uses its system verifier even when SSL_CERT_FILE is set.
+	// Trust the mock server certificate only in this test subprocess.
+	pemData, err := os.ReadFile(os.Getenv("SSL_CERT_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemData) {
+		t.Fatal("invalid mock server certificate")
+	}
+	t.Setenv("GODEBUG", os.Getenv("GODEBUG")+",x509usefallbackroots=1")
+	x509.SetFallbackRoots(roots)
 	for i, a := range os.Args {
 		if a == "--" {
 			os.Args = append([]string{"bitbucket-cli"}, os.Args[i+1:]...)

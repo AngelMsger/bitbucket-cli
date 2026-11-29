@@ -47,8 +47,10 @@ there's nothing to decode.
 
 ## AI attribution (agent writes)
 
-Follow the [shared attribution rule](../SKILL.md#ai-attribution-agent-writes).
-The inline example below shows its comment form.
+Follow the [shared attribution rule](../SKILL.md#ai-attribution-agent-writes):
+prefix agent-written comments inline on the opening line (not on a separate
+line) with `[[AI]](https://angelmsger.github.io/bitbucket-cli/) `. The examples
+below show this comment form.
 
 ## Inline (line-anchored) comments
 
@@ -150,7 +152,7 @@ an app `author.type`) take a lighter path. See `replying-to-people.md`.
 
 ```sh
 bitbucket-cli comment list   --pr myws/myrepo/42
-bitbucket-cli comment update --pr myws/myrepo/42 9876 --content "edited"
+bitbucket-cli comment update --pr myws/myrepo/42 9876 --content "[[AI]](https://angelmsger.github.io/bitbucket-cli/) Revised: looks good now."
 bitbucket-cli comment delete --pr myws/myrepo/42 9876 --yes
 bitbucket-cli comment delete --pr myws/myrepo/42 9876 9877 9878 --yes   # batch
 ```

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-11-29
+
+Pin agent-cli-kit v0.9.1 so standalone checkouts can read the shared CLI contract from the Go module cache.
+
 ### Added
 
 - `pr inbox` exposes `my_vote` (`unvoted` | `approved` | `needs_work` |
@@ -51,6 +55,14 @@
 
 ### Skill
 
+- Skill `0.21.1` updates PR description AI attribution to link the leading
+  `[AI]` marker to the active host coding agent's official homepage via doubled
+  brackets (`[[AI]](<host-agent-url>)`, falling back to plain `[AI]` when
+  unknown), replaces the fixed Chinese example in `SKILL.md` with an English
+  example and explicit natural-language guidance, and keeps `bitbucket-cli`
+  linked; comments keep the inline
+  `[[AI]](https://angelmsger.github.io/bitbucket-cli/) ` prefix on the opening
+  line.
 - Skill `0.21.0` adds explicit **Workflow precedence** layering separating
   non-negotiable technical/safety invariants from default policies that users or
   upper-layer team/task Skills may explicitly override, clarifies root-level
@@ -1267,7 +1279,8 @@ PR-centric MVP supporting Bitbucket Cloud (REST 2.0) and Data Center (REST
 subtrees; layered configuration with keychain-backed auth; structured error
 model; and an embedded companion Skill.
 
-[Unreleased]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.30.1...HEAD
+[Unreleased]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.28.0...v0.29.0
