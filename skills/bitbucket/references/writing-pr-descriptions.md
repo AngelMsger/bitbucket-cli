@@ -115,7 +115,7 @@ into a single helper that every endpoint calls.
 
 Follow explicit user instructions first, then the target repository's PR
 template and language rules. Otherwise use the user's language, including the
-review-focus label. Keep technical identifiers exact.
+review-focus label and attribution sentence. Keep technical identifiers exact.
 
 If a template is required, put the useful information into its existing fields;
 do not append a second template. Keep required fields, including verification
@@ -131,14 +131,15 @@ Apply the [shared attribution rule](../SKILL.md#ai-attribution-agent-writes).
 ## Examples
 
 These are illustrative English descriptions, not claims about a particular PR.
-The first example includes attribution; the remaining excerpts omit that same
-line for brevity. Translate naturally when the target description uses another
-language.
+The first example includes attribution (linking `[AI]` to the active host coding
+agent's official homepage, or plain `[AI]` if unknown); the remaining excerpts
+omit that same line for brevity. Compose naturally in the target description's
+language when writing in another language.
 
 ### Small fix
 
 ```markdown
-> [AI] This PR was created with AI assistance via [bitbucket-cli](https://angelmsger.github.io/bitbucket-cli/).
+> [[AI]](https://openai.com/codex/) This PR was created with AI assistance via [bitbucket-cli](https://angelmsger.github.io/bitbucket-cli/).
 
 Repository names containing spaces produced broken browser links. Encode the
 repository path so those links open the intended repository.

@@ -138,12 +138,13 @@ point in the reviewer's own words, saw your reasoning, and approved *that* reply
 one thread at a time. If they rewrite the draft, post their text verbatim and drop
 the `[AI]` marker. See `replying-to-people.md`.
 
-- **Reply to a thread** — preview, then post:
+- **Reply to a thread** — preview, then post (include the AI prefix on approved
+  agent drafts; omit it when posting human-rewritten text verbatim):
   ```sh
   bitbucket-cli comment add --pr myws/myrepo/42 --reply-to 9003 \
-    --content "Renamed to fooBar; thanks." --dry-run
+    --content "[[AI]](https://angelmsger.github.io/bitbucket-cli/) Renamed to fooBar; thanks." --dry-run
   bitbucket-cli comment add --pr myws/myrepo/42 --reply-to 9003 \
-    --content "Renamed to fooBar; thanks."
+    --content "[[AI]](https://angelmsger.github.io/bitbucket-cli/) Renamed to fooBar; thanks."
   ```
 - **Apply code fixes** on the local checkout and let the human review/push — this
   workflow does not push on the user's behalf by default.

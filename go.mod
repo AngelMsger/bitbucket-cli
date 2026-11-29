@@ -3,11 +3,12 @@ module github.com/angelmsger/bitbucket-cli
 go 1.24.0
 
 require (
-	github.com/angelmsger/agent-cli-kit v0.9.0
+	github.com/angelmsger/agent-cli-kit v0.9.1
 	github.com/charmbracelet/huh v1.0.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9
 	github.com/zalando/go-keyring v0.2.8
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
@@ -43,5 +44,4 @@ require (
 	golang.org/x/sys v0.37.0 // indirect
 	golang.org/x/term v0.36.0 // indirect
 	golang.org/x/text v0.30.0 // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
 )

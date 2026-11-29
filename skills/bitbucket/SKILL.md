@@ -1,6 +1,6 @@
 ---
 name: bitbucket
-version: 0.21.0
+version: 0.21.1
 description: "Work with Bitbucket Cloud and Data Center / Server: browse repositories and source, create or update pull requests, review diffs, address review feedback, and manage comments or PR state. Use for Bitbucket repository or PR URLs, code review, inline findings, review threads, approvals, merges, and CLI dry-run or read-only workflows."
 metadata:
   requires:
@@ -161,7 +161,7 @@ append it unconditionally. See `references/safety-modes.md` and
 - **Projected fields are record-relative.** `--fields` applies to each item
   inside `{items, next, has_more}` (`--fields id,title`, never `items.id`).
   Nested paths emit literal dotted keys (`repository.workspace`).
-- **Skill handshake — set `BITBUCKET_CLI_SKILL=0.21.0`.** Export this exact
+- **Skill handshake — set `BITBUCKET_CLI_SKILL=0.21.1`.** Export this exact
   value after loading the Skill. `skill status` compares loaded, installed, and
   embedded versions. Silence without loading via `BITBUCKET_CLI_NO_SKILL_HINT=1`.
 - **Update notices on stderr.** `{"_notice":{"update":{…}}}` never hits stdout;
@@ -185,20 +185,30 @@ human threads or push fixes without authorization.
 
 ## AI attribution (agent writes)
 
-**PR descriptions.** Start every agent-written description with this blockquote
-and a blank line, in the description's language, keeping literal `[AI]` and the
-linked tool name:
+**PR descriptions.** Start every wholly agent-written description with a
+single-line blockquote and a blank line before the body. Compose the sentence
+naturally in the description's language (do not hardcode fixed copy). Link the
+leading `[AI]` marker to the active host coding agent's official homepage with
+doubled brackets (`[[AI]](<host-agent-url>)`, e.g. `https://openai.com/codex/`
+for Codex) so CommonMark renders a clickable `[AI]` (fall back to plain `[AI]`
+when unknown; never use an emoji), and keep
+`[bitbucket-cli](https://angelmsger.github.io/bitbucket-cli/)` linked:
 
 ```markdown
-> [AI] 本 PR 由 AI 通过 [bitbucket-cli](https://angelmsger.github.io/bitbucket-cli/) 协助创建。
+> [[AI]](https://openai.com/codex/) This PR was created with AI assistance via [bitbucket-cli](https://angelmsger.github.io/bitbucket-cli/).
 ```
 
-**Comments** (general, inline, replies). Start with
-`[[AI]](https://angelmsger.github.io/bitbucket-cli/) `, then the comment.
+For a targeted edit to a human-written description, preserve their text and
+attribute only your addition instead of claiming authorship of the whole
+description.
 
-On edits, replace existing attribution once. Post human-written or
-human-rewritten text verbatim without attribution; approved agent drafts keep
-attribution.
+**Comments** (general, inline, replies). Prefix inline on the opening line (not
+on a separate line) with `[[AI]](https://angelmsger.github.io/bitbucket-cli/) `
+followed directly by the comment text (`[AI](url)` hides the brackets).
+
+On edits, replace existing attribution once instead of stacking it. Post
+human-written or human-rewritten text verbatim without attribution; approved
+agent drafts keep attribution. The CLI does not add attribution automatically.
 
 ## Configuration & credentials (agents)
 
