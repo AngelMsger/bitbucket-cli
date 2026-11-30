@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"fmt"
+	"strings"
 
 	"github.com/angelmsger/bitbucket-cli/pkg/apiclient"
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
@@ -11,10 +13,18 @@ import (
 // newPRFilesCmd lists changed files (diffstat) on a PR — pure metadata for
 // budgeting context before pulling per-file diffs.
 func newPRFilesCmd(s *appState) *cobra.Command {
-	return &cobra.Command{
+	var (
+		limit  int
+		all    bool
+		cursor string
+	)
+	cmd := &cobra.Command{
 		Use:   "files <workspace>/<repo>/<id>",
 		Short: "List changed files in a PR (diffstat: path / status / added / removed)",
-		Args:  cobra.ExactArgs(1),
+		Long: "List changed files in a pull request (diffstat metadata without patch bytes).\n" +
+			"Supports full pagination via --limit, --cursor, and --all across both Cloud\n" +
+			"and Data Center (including large PRs exceeding 1,000 changed files on DC).",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ref, id, err := resolvePRRef(args[0], apiclient.RepoRef{})
 			if err != nil {
@@ -26,20 +36,35 @@ func newPRFilesCmd(s *appState) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := client.ListPRFiles(ctx, ref, id)
+			fetch := func(c string) (apiclient.ListResult[apiclient.Diffstat], error) {
+				return client.ListPRFilesPage(ctx, apiclient.ListPRFilesOpts{
+					ListOpts: apiclient.ListOpts{Limit: limit, Cursor: c},
+					Repo:     ref,
+					PRID:     id,
+				})
+			}
+			items, info, err := collectPage(fetch, cursor, all)
 			if err != nil {
 				return err
 			}
-			return s.emitList(res.Items, pageInfo{Next: res.Next, HasMore: res.Next != ""})
+			if all && len(items) > 1 {
+				apiclient.SortDiffstat(items)
+			}
+			return s.emitList(items, info)
 		},
 	}
+	addListFlags(cmd, &limit, &all, &cursor)
+	return cmd
 }
 
 // newPRThreadsCmd regroups PR comments into per-file inline threads.
 func newPRThreadsCmd(s *appState) *cobra.Command {
 	var (
-		unresolved bool
-		commentID  int
+		unresolved    bool
+		commentID     int
+		aiOnly        bool
+		actor         string
+		hasHumanReply bool
 	)
 	cmd := &cobra.Command{
 		Use:   "threads <workspace>/<repo>/<id>...",
@@ -47,8 +72,13 @@ func newPRThreadsCmd(s *appState) *cobra.Command {
 		Long: "List PR review threads grouped by file and anchor. Pass several PR references\n" +
 			"or a single '-' to read newline-separated references from stdin. With more\n" +
 			"than one reference, output is a {items, has_more} aggregate with per-PR\n" +
-			"ok / result / error entries and a non-zero exit code if any lookup failed.",
+			"ok / result / error entries and a non-zero exit code if any lookup failed.\n\n" +
+			"Filter threads with --unresolved, --ai (threads with at least one\n" +
+			"is_ai_attributed comment), --actor <user|me> (threads containing a comment\n" +
+			"by that user), and --has-human-reply (threads containing a non-self human\n" +
+			"reply).",
 		Example: "  bitbucket-cli pr threads myws/myrepo/7 --unresolved\n" +
+			"  bitbucket-cli pr threads myws/myrepo/7 --ai --has-human-reply\n" +
 			"  bitbucket-cli pr threads myws/myrepo/7 myws/myrepo/8 --unresolved\n" +
 			"  bitbucket-cli pr inbox --fields ref | jq -r '.items[].ref' | bitbucket-cli pr threads - --unresolved",
 		Args: cobra.MinimumNArgs(1),
@@ -68,9 +98,23 @@ func newPRThreadsCmd(s *appState) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Best-effort single identity lookup per invocation so every returned
-			// comment carries `is_self` without magnifying request counts.
-			me, _ := client.CurrentUser(ctx)
+			me, targetActor, err := resolveCommentIdentityAndActor(ctx, client, actor)
+			if err != nil {
+				return err
+			}
+
+			applyThreadFilters := func(items []apiclient.Thread) []apiclient.Thread {
+				if !unresolved && !aiOnly && targetActor == nil && !hasHumanReply {
+					return items
+				}
+				filtered := make([]apiclient.Thread, 0, len(items))
+				for _, t := range items {
+					if threadMatchesFilters(t, unresolved, aiOnly, hasHumanReply, targetActor) {
+						filtered = append(filtered, t)
+					}
+				}
+				return filtered
+			}
 
 			fetchThreads := func(rawRef string) ([]apiclient.Thread, error) {
 				ref, id, err := resolvePRRef(rawRef, apiclient.RepoRef{})
@@ -83,16 +127,7 @@ func newPRThreadsCmd(s *appState) *cobra.Command {
 				}
 				items := res.Items
 				apiclient.EnrichThreadsWithSelf(items, me)
-				if unresolved {
-					filtered := make([]apiclient.Thread, 0, len(items))
-					for _, t := range items {
-						if t.Resolved {
-							continue
-						}
-						filtered = append(filtered, t)
-					}
-					items = filtered
-				}
+				items = applyThreadFilters(items)
 				if items == nil {
 					items = []apiclient.Thread{}
 				}
@@ -111,7 +146,7 @@ func newPRThreadsCmd(s *appState) *cobra.Command {
 				items := res.Items
 				apiclient.EnrichThreadsWithSelf(items, me)
 				// --comment selects the single thread containing that comment id
-				// (root or any reply); it takes precedence over --unresolved.
+				// (root or any reply); it takes precedence over other filters.
 				if commentID != 0 {
 					for _, t := range items {
 						if threadHasComment(t, commentID) {
@@ -122,16 +157,7 @@ func newPRThreadsCmd(s *appState) *cobra.Command {
 						fmt.Sprintf("no thread on this PR contains comment %d", commentID)).
 						WithNextSteps("bitbucket-cli pr threads " + refs[0])
 				}
-				if unresolved {
-					filtered := items[:0]
-					for _, t := range items {
-						if t.Resolved {
-							continue
-						}
-						filtered = append(filtered, t)
-					}
-					items = filtered
-				}
+				items = applyThreadFilters(items)
 				return s.emitList(items, pageInfo{})
 			}
 
@@ -142,7 +168,153 @@ func newPRThreadsCmd(s *appState) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&unresolved, "unresolved", false, "only threads that are not resolved")
 	cmd.Flags().IntVar(&commentID, "comment", 0, "only the thread containing this comment id (root or reply)")
+	cmd.Flags().BoolVar(&aiOnly, "ai", false, "only threads containing an AI-attributed comment (is_ai_attributed)")
+	cmd.Flags().StringVar(&actor, "actor", "", "only threads containing a comment by this user selector; use 'me' for the authenticated user")
+	cmd.Flags().BoolVar(&hasHumanReply, "has-human-reply", false, "only threads containing a non-self human reply")
 	return cmd
+}
+
+// resolveCommentIdentityAndActor resolves the authenticated caller (best-effort
+// for `is_self` unless `--actor me` is requested) and an optional `--actor`
+// filter selector in at most one CurrentUser call.
+func resolveCommentIdentityAndActor(ctx context.Context, client apiclient.Client, actor string) (me *apiclient.User, targetActor *apiclient.User, err error) {
+	actor = strings.TrimSpace(actor)
+	cur, curErr := client.CurrentUser(ctx)
+	if curErr == nil && cur != nil {
+		me = cur
+	}
+	if actor == "" {
+		return me, nil, nil
+	}
+	if strings.EqualFold(actor, "me") {
+		if curErr != nil {
+			return nil, nil, curErr
+		}
+		return me, me, nil
+	}
+	u, err := client.GetUser(ctx, actor)
+	if err != nil {
+		return me, nil, err
+	}
+	return me, u, nil
+}
+
+// isNonSelfHumanReply reports whether c is a reply (ParentID != 0) written by a
+// non-self, non-AI, non-bot author (uncertain/unknown author_kind counts as
+// human, matching the companion Skill's counterpart classification rule).
+func isNonSelfHumanReply(c apiclient.Comment) bool {
+	if c.ParentID == 0 {
+		return false
+	}
+	if c.IsAIAttributed || c.AuthorKind == apiclient.AuthorKindBot {
+		return false
+	}
+	if c.IsSelf != nil && *c.IsSelf {
+		return false
+	}
+	return true
+}
+
+func threadMatchesFilters(t apiclient.Thread, unresolved, aiOnly, hasHumanReply bool, actor *apiclient.User) bool {
+	if unresolved && t.Resolved {
+		return false
+	}
+	var hasAI, hasActor, hasHuman bool
+	for _, c := range t.Comments {
+		if c.IsAIAttributed {
+			hasAI = true
+		}
+		if actor != nil && sameActivityUser(*actor, c.Author) {
+			hasActor = true
+		}
+		if isNonSelfHumanReply(c) {
+			hasHuman = true
+		}
+	}
+	if aiOnly && !hasAI {
+		return false
+	}
+	if actor != nil && !hasActor {
+		return false
+	}
+	if hasHumanReply && !hasHuman {
+		return false
+	}
+	return true
+}
+
+// filterComments applies `comment list` predicates while preserving order. When
+// hasHumanReply is true, replies are grouped to their thread root across items
+// so comments belonging to threads with a non-self human reply are retained.
+func filterComments(items []apiclient.Comment, unresolved, tasks, aiOnly, hasHumanReply bool, actor *apiclient.User) []apiclient.Comment {
+	if !unresolved && !tasks && !aiOnly && !hasHumanReply && actor == nil {
+		return items
+	}
+	var rootsWithHumanReply map[int]bool
+	var rootOf func(int) int
+	if hasHumanReply {
+		parentOf := make(map[int]int, len(items))
+		for _, c := range items {
+			if c.ID != 0 && c.ParentID != 0 {
+				parentOf[c.ID] = c.ParentID
+			}
+		}
+		rootOf = func(id int) int {
+			cur := id
+			seen := make(map[int]bool)
+			for {
+				if seen[cur] {
+					return cur
+				}
+				seen[cur] = true
+				p := parentOf[cur]
+				if p == 0 {
+					return cur
+				}
+				cur = p
+			}
+		}
+		rootsWithHumanReply = make(map[int]bool)
+		for _, c := range items {
+			if !isNonSelfHumanReply(c) {
+				continue
+			}
+			if c.ID != 0 {
+				rootsWithHumanReply[rootOf(c.ID)] = true
+			} else if c.ParentID != 0 {
+				rootsWithHumanReply[rootOf(c.ParentID)] = true
+			}
+		}
+	}
+
+	filtered := make([]apiclient.Comment, 0, len(items))
+	for _, c := range items {
+		if unresolved && c.Resolved {
+			continue
+		}
+		if tasks && !c.Task {
+			continue
+		}
+		if aiOnly && !c.IsAIAttributed {
+			continue
+		}
+		if actor != nil && !sameActivityUser(*actor, c.Author) {
+			continue
+		}
+		if hasHumanReply {
+			rootID := 0
+			if c.ID != 0 {
+				rootID = rootOf(c.ID)
+			} else if c.ParentID != 0 {
+				rootID = rootOf(c.ParentID)
+			}
+			if !rootsWithHumanReply[rootID] {
+				continue
+			}
+		}
+		filtered = append(filtered, c)
+	}
+	return filtered
 }
 
 // threadHasComment reports whether thread t contains a comment with the given id

@@ -13,9 +13,11 @@ import (
 type ReviewVerdict string
 
 const (
-	ReviewVerdictApprove        ReviewVerdict = "approve"
-	ReviewVerdictRequestChanges ReviewVerdict = "request-changes"
-	ReviewVerdictCommentOnly    ReviewVerdict = "comment-only"
+	ReviewVerdictApprove                ReviewVerdict = "approve"
+	ReviewVerdictRequestChanges         ReviewVerdict = "request-changes"
+	ReviewVerdictWithdrawRequestChanges ReviewVerdict = "withdraw-request-changes"
+	ReviewVerdictUnapprove              ReviewVerdict = "unapprove"
+	ReviewVerdictCommentOnly            ReviewVerdict = "comment-only"
 )
 
 // NormalizeReviewVerdict validates and normalizes a review verdict flag/input.
@@ -23,11 +25,11 @@ func NormalizeReviewVerdict(raw string) (ReviewVerdict, error) {
 	v := strings.ToLower(strings.TrimSpace(raw))
 	v = strings.ReplaceAll(v, "_", "-")
 	switch ReviewVerdict(v) {
-	case ReviewVerdictApprove, ReviewVerdictRequestChanges, ReviewVerdictCommentOnly:
+	case ReviewVerdictApprove, ReviewVerdictRequestChanges, ReviewVerdictWithdrawRequestChanges, ReviewVerdictUnapprove, ReviewVerdictCommentOnly:
 		return ReviewVerdict(v), nil
 	default:
 		return "", cerrors.Newf(cerrors.CategoryUsage, "BAD_REVIEW_VERDICT",
-			"invalid review verdict %q (expected approve, request-changes, or comment-only)", raw)
+			"invalid review verdict %q (expected approve, request-changes, withdraw-request-changes, unapprove, or comment-only)", raw)
 	}
 }
 
@@ -44,16 +46,20 @@ type ReviewCommentInput struct {
 	ReplyTo int    `json:"reply_to,omitempty" yaml:"reply_to,omitempty"`
 }
 
-// SubmitPRReviewReq submits zero or more comments and an optional verdict in
-// two phases: validate everything up front (expected source commit + all inline
-// diff anchors + vote plan), then execute comments sequentially and apply the
-// verdict only if every comment succeeds.
+// SubmitPRReviewReq submits zero or more comments, optional comment thread
+// resolutions, and an optional verdict in two phases: validate everything up
+// front (expected source commit, expected destination branch/commit, all inline
+// diff anchors, resolution plans, and vote plan), then execute sequentially and
+// apply the verdict only if every prior step succeeds and no target moved.
 type SubmitPRReviewReq struct {
-	Repo                 RepoRef
-	PRID                 int
-	Verdict              ReviewVerdict
-	ExpectedSourceCommit string
-	Comments             []ReviewCommentInput
+	Repo                      RepoRef
+	PRID                      int
+	Verdict                   ReviewVerdict
+	ExpectedSourceCommit      string
+	ExpectedDestinationBranch string
+	ExpectedDestinationCommit string
+	Comments                  []ReviewCommentInput
+	ResolveComments           []int
 }
 
 // PRReviewCommentPlan is the validated plan for one comment in a composite review.
@@ -65,48 +71,63 @@ type PRReviewCommentPlan struct {
 	Request WriteRequestPlan `json:"request"`
 }
 
+// PRReviewResolvePlan is the validated plan for resolving one comment thread.
+type PRReviewResolvePlan struct {
+	CommentID int              `json:"comment_id"`
+	Request   WriteRequestPlan `json:"request"`
+}
+
 // PRReviewPlan is the full validated dry-run preview of a composite review.
 type PRReviewPlan struct {
-	PR           string                `json:"pr"`
-	SourceCommit string                `json:"source_commit,omitempty"`
-	Verdict      ReviewVerdict         `json:"verdict"`
-	Comments     []PRReviewCommentPlan `json:"comments"`
-	Vote         *WriteRequestPlan     `json:"vote,omitempty"`
-	Validated    bool                  `json:"validated"`
+	PR                string                `json:"pr"`
+	SourceCommit      string                `json:"source_commit,omitempty"`
+	DestinationBranch string                `json:"destination_branch,omitempty"`
+	DestinationCommit string                `json:"destination_commit,omitempty"`
+	Verdict           ReviewVerdict         `json:"verdict"`
+	Comments          []PRReviewCommentPlan `json:"comments"`
+	Resolutions       []PRReviewResolvePlan `json:"resolutions,omitempty"`
+	Vote              *WriteRequestPlan     `json:"vote,omitempty"`
+	Validated         bool                  `json:"validated"`
 }
 
 // PRReviewFailure records the exact step where Phase 2 execution stopped.
 type PRReviewFailure struct {
-	Kind    string               `json:"kind"` // comment | vote
-	Index   int                  `json:"index,omitempty"`
-	Comment *ReviewCommentInput  `json:"comment,omitempty"`
-	Verdict ReviewVerdict        `json:"verdict,omitempty"`
-	Error   *cerrors.PayloadBody `json:"error"`
+	Kind      string               `json:"kind"` // comment | resolve | vote
+	Index     int                  `json:"index,omitempty"`
+	Comment   *ReviewCommentInput  `json:"comment,omitempty"`
+	CommentID int                  `json:"comment_id,omitempty"`
+	Verdict   ReviewVerdict        `json:"verdict,omitempty"`
+	Error     *cerrors.PayloadBody `json:"error"`
 }
 
 // PRReviewResult is the execution outcome of SubmitPRReview. When a mid-flight
 // write fails, SubmitPRReview returns both the partial PRReviewResult (so the
-// caller can see every posted comment ID and whether the vote ran) and a
-// non-retryable structured error.
+// caller can see every posted/resolved comment ID and whether the vote ran) and
+// a non-retryable structured error.
 type PRReviewResult struct {
-	PR             string           `json:"pr"`
-	SourceCommit   string           `json:"source_commit,omitempty"`
-	Verdict        ReviewVerdict    `json:"verdict"`
-	PostedComments []Comment        `json:"posted_comments"`
-	FailedItem     *PRReviewFailure `json:"failed_item,omitempty"`
-	VoteApplied    bool             `json:"vote_applied"`
+	PR                string           `json:"pr"`
+	SourceCommit      string           `json:"source_commit,omitempty"`
+	DestinationBranch string           `json:"destination_branch,omitempty"`
+	DestinationCommit string           `json:"destination_commit,omitempty"`
+	Verdict           ReviewVerdict    `json:"verdict"`
+	PostedComments    []Comment        `json:"posted_comments"`
+	ResolvedComments  []Comment        `json:"resolved_comments,omitempty"`
+	FailedItem        *PRReviewFailure `json:"failed_item,omitempty"`
+	VoteApplied       bool             `json:"vote_applied"`
 }
 
 type preparedPRReview struct {
 	plan        *PRReviewPlan
 	commentReqs []AddPRCommentReq
+	resolveReqs []ResolvePRCommentReq
 	vote        *preparedVote
 }
 
 type preparedVote struct {
-	method  string
-	path    string
-	payload any
+	method   string
+	path     string
+	payload  any
+	userSlug string
 }
 
 // PlanPRReview runs Phase 1 validation and builds every planned HTTP request
@@ -120,10 +141,12 @@ func (c *apiClient) PlanPRReview(ctx context.Context, req SubmitPRReviewReq) (*P
 }
 
 // SubmitPRReview validates the entire review up front (zero remote writes on
-// any validation error), then posts comments sequentially and casts the verdict
-// only after every comment succeeds. On Data Center, votes use the participant
-// status endpoint with `lastReviewedCommit` so the server rejects votes if the
-// PR head advanced before the request landed.
+// any validation error), then posts comments and resolves threads sequentially
+// and casts/withdraws the verdict only after every prior step succeeds. On Data
+// Center, approve/request-changes votes use the participant status endpoint
+// with `lastReviewedCommit` so the server rejects votes if the PR head advanced
+// before the request landed; withdraw-request-changes enforces the confirmed
+// NEEDS_WORK guard in both preview and execution.
 func (c *apiClient) SubmitPRReview(ctx context.Context, req SubmitPRReviewReq) (*PRReviewResult, error) {
 	prep, err := c.preparePRReview(ctx, req)
 	if err != nil {
@@ -131,10 +154,12 @@ func (c *apiClient) SubmitPRReview(ctx context.Context, req SubmitPRReviewReq) (
 	}
 
 	res := &PRReviewResult{
-		PR:             prep.plan.PR,
-		SourceCommit:   prep.plan.SourceCommit,
-		Verdict:        prep.plan.Verdict,
-		PostedComments: []Comment{},
+		PR:                prep.plan.PR,
+		SourceCommit:      prep.plan.SourceCommit,
+		DestinationBranch: prep.plan.DestinationBranch,
+		DestinationCommit: prep.plan.DestinationCommit,
+		Verdict:           prep.plan.Verdict,
+		PostedComments:    []Comment{},
 	}
 
 	for i, creq := range prep.commentReqs {
@@ -154,14 +179,41 @@ func (c *apiClient) SubmitPRReview(ctx context.Context, req SubmitPRReviewReq) (
 		res.PostedComments = append(res.PostedComments, *cm)
 	}
 
+	for i, rreq := range prep.resolveReqs {
+		cm, rerr := c.ResolvePRComment(ctx, rreq)
+		if rerr != nil {
+			ce := cerrors.AsCLIError(rerr)
+			body := ce.Payload().Error
+			res.FailedItem = &PRReviewFailure{
+				Kind:      "resolve",
+				Index:     i,
+				CommentID: rreq.ID,
+				Error:     &body,
+			}
+			return res, reviewPartialFailure(ce.Category, ce.HTTPStatus, res)
+		}
+		res.ResolvedComments = append(res.ResolvedComments, *cm)
+	}
+
 	if prep.vote != nil {
-		if len(prep.commentReqs) > 0 {
+		if len(prep.commentReqs) > 0 || len(prep.resolveReqs) > 0 {
 			expectedHead := prep.plan.SourceCommit
 			if expectedHead == "" {
 				expectedHead = strings.TrimSpace(req.ExpectedSourceCommit)
 			}
-			if expectedHead != "" {
-				freshPR, gerr := c.GetPR(ctx, GetPROpts{Repo: req.Repo, ID: req.PRID, Scope: PRScopeSummary})
+			expectedDestBranch := strings.TrimSpace(req.ExpectedDestinationBranch)
+			if expectedDestBranch == "" {
+				expectedDestBranch = prep.plan.DestinationBranch
+			}
+			expectedDestCommit := strings.TrimSpace(req.ExpectedDestinationCommit)
+			needsDCWithdrawRecheck := c.flavor == FlavorDataCenter && prep.plan.Verdict == ReviewVerdictWithdrawRequestChanges
+
+			if expectedHead != "" || expectedDestBranch != "" || expectedDestCommit != "" || needsDCWithdrawRecheck {
+				scope := PRScopeSummary
+				if needsDCWithdrawRecheck {
+					scope = PRScopeFull
+				}
+				freshPR, gerr := c.GetPR(ctx, GetPROpts{Repo: req.Repo, ID: req.PRID, Scope: scope})
 				if gerr != nil {
 					ce := cerrors.AsCLIError(gerr)
 					body := ce.Payload().Error
@@ -172,7 +224,7 @@ func (c *apiClient) SubmitPRReview(ctx context.Context, req SubmitPRReviewReq) (
 					}
 					return res, reviewPartialFailure(ce.Category, ce.HTTPStatus, res)
 				}
-				if !commitsMatch(freshPR.Source.Commit, expectedHead) {
+				if expectedHead != "" && !commitsMatch(freshPR.Source.Commit, expectedHead) {
 					ce := prHeadMovedError(prep.plan.PR, freshPR.Source.Commit, expectedHead)
 					body := ce.Payload().Error
 					res.FailedItem = &PRReviewFailure{
@@ -181,6 +233,39 @@ func (c *apiClient) SubmitPRReview(ctx context.Context, req SubmitPRReviewReq) (
 						Error:   &body,
 					}
 					return res, reviewPartialFailure(cerrors.CategoryConflict, 0, res)
+				}
+				if expectedDestBranch != "" && (strings.TrimSpace(req.ExpectedDestinationBranch) != "" || freshPR.Destination.Branch != "") &&
+					!branchesMatch(freshPR.Destination.Branch, expectedDestBranch) {
+					ce := prTargetBranchMovedError(prep.plan.PR, freshPR.Destination.Branch, expectedDestBranch)
+					body := ce.Payload().Error
+					res.FailedItem = &PRReviewFailure{
+						Kind:    "vote",
+						Verdict: prep.plan.Verdict,
+						Error:   &body,
+					}
+					return res, reviewPartialFailure(cerrors.CategoryConflict, 0, res)
+				}
+				if expectedDestCommit != "" && !commitsMatch(freshPR.Destination.Commit, expectedDestCommit) {
+					ce := prTargetCommitMovedError(prep.plan.PR, freshPR.Destination.Commit, expectedDestCommit)
+					body := ce.Payload().Error
+					res.FailedItem = &PRReviewFailure{
+						Kind:    "vote",
+						Verdict: prep.plan.Verdict,
+						Error:   &body,
+					}
+					return res, reviewPartialFailure(cerrors.CategoryConflict, 0, res)
+				}
+				if needsDCWithdrawRecheck {
+					if werr := checkDCChangeRequest(freshPR, req.Repo, req.PRID, prep.vote.userSlug); werr != nil {
+						ce := cerrors.AsCLIError(werr)
+						body := ce.Payload().Error
+						res.FailedItem = &PRReviewFailure{
+							Kind:    "vote",
+							Verdict: prep.plan.Verdict,
+							Error:   &body,
+						}
+						return res, reviewPartialFailure(ce.Category, ce.HTTPStatus, res)
+					}
 				}
 			}
 		}
@@ -202,17 +287,36 @@ func (c *apiClient) SubmitPRReview(ctx context.Context, req SubmitPRReviewReq) (
 }
 
 // buildPRReviewVote constructs the HTTP vote request shared by dry-run preview
-// and live execution. On Data Center, both approve and request-changes use
+// and live execution. On Data Center, approve and request-changes use
 // PUT /participants/{userSlug} carrying `lastReviewedCommit` so the server can
-// reject votes against a stale PR head atomically.
-func (c *apiClient) buildPRReviewVote(ctx context.Context, repo RepoRef, prID int, verdict ReviewVerdict, reviewedCommit string) (*preparedVote, error) {
+// reject votes against a stale PR head atomically; withdraw-request-changes
+// enforces the confirmed NEEDS_WORK participant-state guard before setting
+// UNAPPROVED; unapprove uses DELETE /approve on both flavors.
+func (c *apiClient) buildPRReviewVote(ctx context.Context, pr *PullRequest, repo RepoRef, prID int, verdict ReviewVerdict, reviewedCommit string) (*preparedVote, error) {
 	if verdict == ReviewVerdictCommentOnly {
 		return nil, nil
+	}
+	if verdict == ReviewVerdictUnapprove {
+		return &preparedVote{
+			method: "DELETE",
+			path:   c.prPath(repo, prID) + "/approve",
+		}, nil
 	}
 	if c.flavor == FlavorDataCenter {
 		me, err := c.CurrentUser(ctx)
 		if err != nil {
 			return nil, err
+		}
+		if verdict == ReviewVerdictWithdrawRequestChanges {
+			if err := checkDCChangeRequest(pr, repo, prID, me.Slug); err != nil {
+				return nil, err
+			}
+			return &preparedVote{
+				method:   "PUT",
+				path:     c.prPath(repo, prID) + "/participants/" + url.PathEscape(me.Slug),
+				payload:  map[string]any{"status": "UNAPPROVED"},
+				userSlug: me.Slug,
+			}, nil
 		}
 		status := "APPROVED"
 		if verdict == ReviewVerdictRequestChanges {
@@ -223,9 +327,10 @@ func (c *apiClient) buildPRReviewVote(ctx context.Context, repo RepoRef, prID in
 			payload["lastReviewedCommit"] = commit
 		}
 		return &preparedVote{
-			method:  "PUT",
-			path:    c.prPath(repo, prID) + "/participants/" + url.PathEscape(me.Slug),
-			payload: payload,
+			method:   "PUT",
+			path:     c.prPath(repo, prID) + "/participants/" + url.PathEscape(me.Slug),
+			payload:  payload,
+			userSlug: me.Slug,
 		}, nil
 	}
 	switch verdict {
@@ -239,9 +344,20 @@ func (c *apiClient) buildPRReviewVote(ctx context.Context, repo RepoRef, prID in
 			method: "POST",
 			path:   c.prPath(repo, prID) + "/request-changes",
 		}, nil
+	case ReviewVerdictWithdrawRequestChanges:
+		return &preparedVote{
+			method: "DELETE",
+			path:   c.prPath(repo, prID) + "/request-changes",
+		}, nil
 	default:
 		return nil, nil
 	}
+}
+
+func branchesMatch(actual, expected string) bool {
+	a := strings.TrimPrefix(strings.TrimSpace(actual), "refs/heads/")
+	e := strings.TrimPrefix(strings.TrimSpace(expected), "refs/heads/")
+	return a != "" && e != "" && a == e
 }
 
 func prHeadMovedError(prRefStr, actual, expected string) *cerrors.CLIError {
@@ -251,6 +367,32 @@ func prHeadMovedError(prRefStr, actual, expected string) *cerrors.CLIError {
 		WithHint("New commits were pushed to the PR since you inspected it. Refresh the PR and diff before submitting your review.").
 		WithNextSteps(
 			"bitbucket-cli pr status "+prRefStr,
+			"bitbucket-cli pr diff "+prRefStr,
+		)
+	e.Retryable = false
+	return e
+}
+
+func prTargetBranchMovedError(prRefStr, actual, expected string) *cerrors.CLIError {
+	e := cerrors.Newf(cerrors.CategoryConflict, "PR_TARGET_MOVED",
+		"PR %s destination branch is now %q, expected %q; aborting without applying verdict",
+		prRefStr, actual, expected).
+		WithHint("The PR was retargeted to a different destination branch since you inspected it. Refresh the PR and review against the new base before submitting.").
+		WithNextSteps(
+			"bitbucket-cli pr get "+prRefStr+" --scope full",
+			"bitbucket-cli pr diff "+prRefStr,
+		)
+	e.Retryable = false
+	return e
+}
+
+func prTargetCommitMovedError(prRefStr, actual, expected string) *cerrors.CLIError {
+	e := cerrors.Newf(cerrors.CategoryConflict, "PR_TARGET_MOVED",
+		"PR %s destination commit is now %q, expected %q; aborting without applying verdict",
+		prRefStr, actual, expected).
+		WithHint("The PR destination branch advanced since you inspected it. Refresh the PR and re-verify against the updated base before submitting.").
+		WithNextSteps(
+			"bitbucket-cli pr get "+prRefStr+" --scope full",
 			"bitbucket-cli pr diff "+prRefStr,
 		)
 	e.Retryable = false
@@ -268,10 +410,10 @@ func (c *apiClient) preparePRReview(ctx context.Context, req SubmitPRReviewReq) 
 	if err != nil {
 		return nil, err
 	}
-	if verdict == ReviewVerdictCommentOnly && len(req.Comments) == 0 {
+	if verdict == ReviewVerdictCommentOnly && len(req.Comments) == 0 && len(req.ResolveComments) == 0 {
 		return nil, cerrors.New(cerrors.CategoryUsage, "REVIEW_EMPTY",
-			"a comment-only review requires at least one comment").
-			WithHint("Provide comments via --input, or pass --verdict approve / --verdict request-changes.")
+			"a comment-only review requires at least one comment or resolve_comments entry").
+			WithHint("Provide comments or resolve_comments via --input, or pass --verdict approve|request-changes|withdraw-request-changes|unapprove.")
 	}
 
 	needsDiff := false
@@ -302,13 +444,37 @@ func (c *apiClient) preparePRReview(ctx context.Context, req SubmitPRReviewReq) 
 		}
 	}
 
+	seenResolve := make(map[int]bool, len(req.ResolveComments))
+	uniqueResolveIDs := make([]int, 0, len(req.ResolveComments))
+	for i, cid := range req.ResolveComments {
+		if cid <= 0 {
+			return nil, cerrors.Newf(cerrors.CategoryUsage, "BAD_REVIEW_COMMENT",
+				"resolve_comments[%d]: comment ID must be positive, got %d", i, cid)
+		}
+		if seenResolve[cid] {
+			continue
+		}
+		seenResolve[cid] = true
+		uniqueResolveIDs = append(uniqueResolveIDs, cid)
+	}
+
 	prRefStr := normalizedPRRef(req.Repo, req.PRID)
-	pr, err := c.GetPR(ctx, GetPROpts{Repo: req.Repo, ID: req.PRID, Scope: PRScopeSummary})
+	prScope := PRScopeSummary
+	if c.flavor == FlavorDataCenter && verdict == ReviewVerdictWithdrawRequestChanges {
+		prScope = PRScopeFull
+	}
+	pr, err := c.GetPR(ctx, GetPROpts{Repo: req.Repo, ID: req.PRID, Scope: prScope})
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(req.ExpectedSourceCommit) != "" && !commitsMatch(pr.Source.Commit, req.ExpectedSourceCommit) {
 		return nil, prHeadMovedError(prRefStr, pr.Source.Commit, req.ExpectedSourceCommit)
+	}
+	if strings.TrimSpace(req.ExpectedDestinationBranch) != "" && !branchesMatch(pr.Destination.Branch, req.ExpectedDestinationBranch) {
+		return nil, prTargetBranchMovedError(prRefStr, pr.Destination.Branch, req.ExpectedDestinationBranch)
+	}
+	if strings.TrimSpace(req.ExpectedDestinationCommit) != "" && !commitsMatch(pr.Destination.Commit, req.ExpectedDestinationCommit) {
+		return nil, prTargetCommitMovedError(prRefStr, pr.Destination.Commit, req.ExpectedDestinationCommit)
 	}
 
 	type cachedFileDiff struct {
@@ -338,11 +504,13 @@ func (c *apiClient) preparePRReview(ctx context.Context, req SubmitPRReviewReq) 
 	}
 
 	plan := &PRReviewPlan{
-		PR:           prRefStr,
-		SourceCommit: pr.Source.Commit,
-		Verdict:      verdict,
-		Comments:     make([]PRReviewCommentPlan, 0, len(req.Comments)),
-		Validated:    true,
+		PR:                prRefStr,
+		SourceCommit:      pr.Source.Commit,
+		DestinationBranch: pr.Destination.Branch,
+		DestinationCommit: pr.Destination.Commit,
+		Verdict:           verdict,
+		Comments:          make([]PRReviewCommentPlan, 0, len(req.Comments)),
+		Validated:         true,
 	}
 	commentReqs := make([]AddPRCommentReq, 0, len(req.Comments))
 
@@ -405,11 +573,25 @@ func (c *apiClient) preparePRReview(ctx context.Context, req SubmitPRReviewReq) 
 		})
 	}
 
+	resolveReqs := make([]ResolvePRCommentReq, 0, len(uniqueResolveIDs))
+	for _, cid := range uniqueResolveIDs {
+		rreq := ResolvePRCommentReq{Repo: req.Repo, PRID: req.PRID, ID: cid, Resolve: true}
+		m, p, payload, rerr := c.buildResolvePRComment(ctx, rreq)
+		if rerr != nil {
+			return nil, rerr
+		}
+		resolveReqs = append(resolveReqs, rreq)
+		plan.Resolutions = append(plan.Resolutions, PRReviewResolvePlan{
+			CommentID: cid,
+			Request:   WriteRequestPlan{Method: m, URL: c.baseURL + p, Payload: payload},
+		})
+	}
+
 	reviewedCommit := pr.Source.Commit
 	if reviewedCommit == "" {
 		reviewedCommit = strings.TrimSpace(req.ExpectedSourceCommit)
 	}
-	vote, verr := c.buildPRReviewVote(ctx, req.Repo, req.PRID, verdict, reviewedCommit)
+	vote, verr := c.buildPRReviewVote(ctx, pr, req.Repo, req.PRID, verdict, reviewedCommit)
 	if verr != nil {
 		return nil, verr
 	}
@@ -421,7 +603,7 @@ func (c *apiClient) preparePRReview(ctx context.Context, req SubmitPRReviewReq) 
 		}
 	}
 
-	return &preparedPRReview{plan: plan, commentReqs: commentReqs, vote: vote}, nil
+	return &preparedPRReview{plan: plan, commentReqs: commentReqs, resolveReqs: resolveReqs, vote: vote}, nil
 }
 
 // findExactFileDiff matches a path strictly against a diff entry's old or new
@@ -449,15 +631,27 @@ func cleanDiffPath(p string) string {
 
 func reviewPartialFailure(cat cerrors.Category, httpStatus int, res *PRReviewResult) error {
 	var msg string
-	if res.FailedItem != nil && res.FailedItem.Kind == "vote" {
-		if res.FailedItem.Error != nil && res.FailedItem.Error.Code == "PR_HEAD_MOVED" {
+	switch {
+	case res.FailedItem != nil && res.FailedItem.Kind == "vote":
+		code := ""
+		if res.FailedItem.Error != nil {
+			code = res.FailedItem.Error.Code
+		}
+		switch code {
+		case "PR_HEAD_MOVED":
 			msg = fmt.Sprintf("posted %d comment(s), but PR head moved before applying verdict %q; vote was not applied; see partial result on stdout",
 				len(res.PostedComments), res.FailedItem.Verdict)
-		} else {
+		case "PR_TARGET_MOVED":
+			msg = fmt.Sprintf("posted %d comment(s), but PR destination branch/commit changed before applying verdict %q; vote was not applied; see partial result on stdout",
+				len(res.PostedComments), res.FailedItem.Verdict)
+		default:
 			msg = fmt.Sprintf("posted %d comment(s), but submitting verdict %q failed; see partial result on stdout",
 				len(res.PostedComments), res.FailedItem.Verdict)
 		}
-	} else {
+	case res.FailedItem != nil && res.FailedItem.Kind == "resolve":
+		msg = fmt.Sprintf("review stopped while resolving comment %d after posting %d comment(s) and resolving %d thread(s); vote was not applied; see partial result on stdout",
+			res.FailedItem.CommentID, len(res.PostedComments), len(res.ResolvedComments))
+	default:
 		idx := 0
 		if res.FailedItem != nil {
 			idx = res.FailedItem.Index
@@ -466,7 +660,7 @@ func reviewPartialFailure(cat cerrors.Category, httpStatus int, res *PRReviewRes
 			idx, len(res.PostedComments))
 	}
 	e := cerrors.New(cat, "REVIEW_PARTIAL_FAILURE", msg).
-		WithHint("Do not rerun the full review blindly: comments listed in posted_comments were already published. Reconcile the PR state and submit only the remaining items.").
+		WithHint("Do not rerun the full review blindly: comments listed in posted_comments (and resolved_comments) were already applied. Reconcile the PR state and submit only the remaining items.").
 		WithNextSteps(
 			"bitbucket-cli pr threads "+res.PR,
 			"bitbucket-cli pr status "+res.PR,

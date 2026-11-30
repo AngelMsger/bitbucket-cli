@@ -165,7 +165,7 @@ type cloudPR struct {
 	Destination  cloudPRRef         `json:"destination"`
 	Reviewers    []cloudUser        `json:"reviewers"`
 	Participants []cloudParticipant `json:"participants"`
-	CommentCount int                `json:"comment_count"`
+	CommentCount *int               `json:"comment_count"`
 	TaskCount    int                `json:"task_count"`
 	CreatedOn    string             `json:"created_on"`
 	UpdatedOn    string             `json:"updated_on"`
@@ -178,6 +178,14 @@ type cloudPR struct {
 			Href string `json:"href"`
 		} `json:"html"`
 	} `json:"links"`
+}
+
+func copyIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 func mapCloudPR(repo RepoRef, r cloudPR) *PullRequest {
@@ -193,7 +201,7 @@ func mapCloudPR(repo RepoRef, r cloudPR) *PullRequest {
 		Participants: mapCloudParticipants(r.Participants),
 		Repository:   repo,
 		URL:          r.Links.HTML.Href,
-		CommentCount: r.CommentCount,
+		CommentCount: copyIntPtr(r.CommentCount),
 		TaskCount:    r.TaskCount,
 		CreatedAt:    r.CreatedOn,
 		UpdatedAt:    r.UpdatedOn,
@@ -316,12 +324,19 @@ type cloudComment struct {
 
 func mapCloudComment(prID int, c cloudComment) Comment {
 	author := mapCloudUser(c.User)
+	edited := false
+	if ct, cOK := parseBitbucketTime(c.CreatedOn); cOK {
+		if ut, uOK := parseBitbucketTime(c.UpdatedOn); uOK && ut.After(ct) {
+			edited = true
+		}
+	}
 	cm := Comment{
 		ID:             c.ID,
 		Content:        c.Content.Raw,
 		Author:         author,
 		PRID:           prID,
 		URL:            c.Links.HTML.Href,
+		Edited:         edited,
 		CreatedAt:      c.CreatedOn,
 		UpdatedAt:      c.UpdatedOn,
 		Resolved:       c.Resolution != nil,
@@ -478,7 +493,7 @@ type dcPR struct {
 	Reviewers    []dcReviewer `json:"reviewers"`
 	Participants []dcReviewer `json:"participants"`
 	Properties   struct {
-		CommentCount int `json:"commentCount"`
+		CommentCount *int `json:"commentCount"`
 	} `json:"properties"`
 	Links struct {
 		Self []struct {
@@ -498,7 +513,7 @@ func mapDCPR(repo RepoRef, r dcPR) *PullRequest {
 		Source:       mapDCPRRef(r.FromRef),
 		Destination:  mapDCPRRef(r.ToRef),
 		Repository:   repo,
-		CommentCount: r.Properties.CommentCount,
+		CommentCount: copyIntPtr(r.Properties.CommentCount),
 		CreatedAt:    epochToISO(r.CreatedDate),
 		UpdatedAt:    epochToISO(r.UpdatedDate),
 		ClosedAt:     epochToISO(r.ClosedDate),
@@ -605,7 +620,7 @@ type dcCommentAnchor struct {
 
 type dcComment struct {
 	ID          int              `json:"id"`
-	Version     int              `json:"version"`
+	Version     *int             `json:"version"`
 	Text        string           `json:"text"`
 	Author      dcUser           `json:"author"`
 	CreatedDate int64            `json:"createdDate"`
@@ -620,10 +635,22 @@ type dcComment struct {
 	Parent   *struct {
 		ID int `json:"id"`
 	} `json:"parent"`
+	Links struct {
+		Self []struct {
+			Href string `json:"href"`
+		} `json:"self"`
+	} `json:"links"`
 	// Properties carries plugin data, including the comment-likes plugin's
 	// reactions. It is decoded separately (mapDCReactions) so an unexpected
 	// shape there never breaks reading the comment itself.
 	Properties json.RawMessage `json:"properties"`
+}
+
+func (c dcComment) versionValue() int {
+	if c.Version == nil {
+		return 0
+	}
+	return *c.Version
 }
 
 // dcCommentProperties is the reaction part of a comment's properties, as
@@ -732,12 +759,27 @@ func mapDCReactions(raw json.RawMessage) []CommentReaction {
 }
 
 func mapDCComment(prID int, c dcComment) Comment {
+	return mapDCCommentWithURL("", RepoRef{}, prID, c)
+}
+
+func mapDCCommentWithURL(baseURL string, repo RepoRef, prID int, c dcComment) Comment {
 	author := mapDCUser(c.Author)
+	edited := (c.Version != nil && *c.Version > 0) ||
+		(c.UpdatedDate > 0 && c.CreatedDate > 0 && c.UpdatedDate > c.CreatedDate)
+	commentURL := ""
+	if len(c.Links.Self) > 0 && c.Links.Self[0].Href != "" {
+		commentURL = c.Links.Self[0].Href
+	} else {
+		commentURL = dcCommentURL(baseURL, repo, prID, c.ID)
+	}
 	cm := Comment{
 		ID:             c.ID,
 		Content:        c.Text,
 		Author:         author,
 		PRID:           prID,
+		URL:            commentURL,
+		Version:        copyIntPtr(c.Version),
+		Edited:         edited,
 		CreatedAt:      epochToISO(c.CreatedDate),
 		UpdatedAt:      epochToISO(c.UpdatedDate),
 		Resolved:       c.State == "RESOLVED",
@@ -779,7 +821,11 @@ func inlineFromDCAnchor(a *dcCommentAnchor) *InlineAnchor {
 // activity-level commentAnchor, which DC hoists out of the comment and which
 // applies only to the thread root (replies are never independently anchored).
 func flattenDCComment(prID, parentID int, rootAnchor *dcCommentAnchor, c dcComment, out *[]Comment) {
-	cm := mapDCComment(prID, c)
+	flattenDCCommentWithURL("", RepoRef{}, prID, parentID, rootAnchor, c, out)
+}
+
+func flattenDCCommentWithURL(baseURL string, repo RepoRef, prID, parentID int, rootAnchor *dcCommentAnchor, c dcComment, out *[]Comment) {
+	cm := mapDCCommentWithURL(baseURL, repo, prID, c)
 	if parentID != 0 {
 		cm.ParentID = parentID
 	}
@@ -788,7 +834,7 @@ func flattenDCComment(prID, parentID int, rootAnchor *dcCommentAnchor, c dcComme
 	}
 	*out = append(*out, cm)
 	for _, child := range c.Comments {
-		flattenDCComment(prID, c.ID, nil, child, out)
+		flattenDCCommentWithURL(baseURL, repo, prID, c.ID, nil, child, out)
 	}
 }
 

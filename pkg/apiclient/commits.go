@@ -118,3 +118,195 @@ func (c *apiClient) CompareCommits(ctx context.Context, req CompareCommitsReq) (
 	}
 	return res, nil
 }
+
+// GetCommitStat returns per-commit file counts and line churn across both
+// flavors. Cloud walks `/diffstat/{hash}`; Data Center parses
+// `/commits/{hash}/diff` (both unified-diff text and JSON hunk models) and
+// reconciles the file inventory via `/commits/{hash}/changes` when the diff is
+// truncated by the server.
+func (c *apiClient) GetCommitStat(ctx context.Context, repo RepoRef, hash string) (*CommitStat, error) {
+	if err := checkRepoRef(repo); err != nil {
+		return nil, err
+	}
+	if c.flavor == FlavorCloud {
+		return c.cloudCommitStat(ctx, repo, hash)
+	}
+	return c.dcCommitStat(ctx, repo, hash)
+}
+
+func (c *apiClient) cloudCommitStat(ctx context.Context, repo RepoRef, hash string) (*CommitStat, error) {
+	files, err := CollectAll(func(cursor string) (ListResult[Diffstat], error) {
+		path := c.commitDiffstatPath(repo, hash)
+		var q url.Values
+		if cloudFollowURL(cursor) {
+			path = cursor
+		}
+		var raw struct {
+			Values []struct {
+				Status       string `json:"status"`
+				LinesAdded   int    `json:"lines_added"`
+				LinesRemoved int    `json:"lines_removed"`
+				Old          *struct {
+					Path string `json:"path"`
+				} `json:"old"`
+				New *struct {
+					Path string `json:"path"`
+				} `json:"new"`
+			} `json:"values"`
+			Next string `json:"next"`
+		}
+		if err := c.getJSON(ctx, path, q, &raw); err != nil {
+			return ListResult[Diffstat]{}, err
+		}
+		res := ListResult[Diffstat]{Next: cloudNextCursor(raw.Next)}
+		for _, v := range raw.Values {
+			d := Diffstat{
+				Status:       normalizeDiffstatStatus(v.Status),
+				LinesAdded:   v.LinesAdded,
+				LinesRemoved: v.LinesRemoved,
+			}
+			if v.New != nil {
+				d.Path = v.New.Path
+			}
+			if v.Old != nil {
+				d.OldPath = v.Old.Path
+			}
+			if d.Path == "" && d.OldPath != "" {
+				d.Path = d.OldPath
+			}
+			res.Items = append(res.Items, d)
+		}
+		return res, nil
+	}, 0)
+	if err != nil {
+		return nil, err
+	}
+	SortDiffstat(files)
+	stat := &CommitStat{
+		FilesChanged: len(files),
+		Files:        files,
+	}
+	for _, f := range files {
+		stat.LinesAdded += f.LinesAdded
+		stat.LinesRemoved += f.LinesRemoved
+	}
+	return stat, nil
+}
+
+func (c *apiClient) dcCommitStat(ctx context.Context, repo RepoRef, hash string) (*CommitStat, error) {
+	body, ct, err := c.getDiffBody(ctx, c.commitDiffPath(repo, hash), nil)
+	if err != nil {
+		return nil, err
+	}
+	fileDiffs, respTruncated, err := parseDiffDetail(body, ct)
+	if err != nil {
+		return nil, err
+	}
+	anyTruncated := respTruncated
+	files := make([]Diffstat, 0, len(fileDiffs))
+	byPath := make(map[string]Diffstat, len(fileDiffs))
+	for _, fd := range fileDiffs {
+		if fd.Truncated {
+			anyTruncated = true
+		}
+		d := diffstatFromFileDiff(fd)
+		files = append(files, d)
+		byPath[d.Path] = d
+	}
+
+	// When the server truncated the commit diff, fetch /changes across pages so
+	// files_changed and the file inventory stay complete while keeping
+	// truncated=true to signal incomplete line counts.
+	if anyTruncated {
+		if changes, cerr := c.dcCommitChanges(ctx, repo, hash); cerr == nil && len(changes) > 0 {
+			merged := make([]Diffstat, 0, len(changes))
+			for _, ch := range changes {
+				if d, ok := byPath[ch.Path]; ok {
+					ch.LinesAdded = d.LinesAdded
+					ch.LinesRemoved = d.LinesRemoved
+					ch.Binary = d.Binary
+				}
+				merged = append(merged, ch)
+			}
+			files = merged
+		}
+	}
+
+	SortDiffstat(files)
+	stat := &CommitStat{
+		FilesChanged: len(files),
+		Truncated:    anyTruncated,
+		Files:        files,
+	}
+	for _, f := range files {
+		stat.LinesAdded += f.LinesAdded
+		stat.LinesRemoved += f.LinesRemoved
+	}
+	return stat, nil
+}
+
+func (c *apiClient) dcCommitChanges(ctx context.Context, repo RepoRef, hash string) ([]Diffstat, error) {
+	return CollectAll(func(cursor string) (ListResult[Diffstat], error) {
+		q := c.queryWithLimit(cursor, 1000)
+		var raw struct {
+			Values []struct {
+				Path struct {
+					ToString string `json:"toString"`
+				} `json:"path"`
+				SrcPath *struct {
+					ToString string `json:"toString"`
+				} `json:"srcPath"`
+				Type string `json:"type"`
+			} `json:"values"`
+			dcPage
+		}
+		if err := c.getJSON(ctx, c.commitChangesPath(repo, hash), q, &raw); err != nil {
+			return ListResult[Diffstat]{}, err
+		}
+		res := ListResult[Diffstat]{Next: nextOffsetToken(raw.dcPage)}
+		for _, v := range raw.Values {
+			d := Diffstat{
+				Path:   v.Path.ToString,
+				Status: normalizeDiffstatStatus(v.Type),
+			}
+			if v.SrcPath != nil {
+				d.OldPath = v.SrcPath.ToString
+			}
+			res.Items = append(res.Items, d)
+		}
+		return res, nil
+	}, 0)
+}
+
+func diffstatFromFileDiff(fd FileDiff) Diffstat {
+	d := Diffstat{
+		Path:    fd.NewPath,
+		OldPath: fd.OldPath,
+		Binary:  fd.Binary,
+	}
+	switch {
+	case fd.OldPath == "" && fd.NewPath != "":
+		d.Status = "added"
+		d.OldPath = ""
+	case fd.NewPath == "" && fd.OldPath != "":
+		d.Status = "removed"
+		d.Path = fd.OldPath
+		d.OldPath = ""
+	case fd.OldPath != "" && fd.NewPath != "" && fd.OldPath != fd.NewPath:
+		d.Status = "renamed"
+	default:
+		d.Status = "modified"
+		d.OldPath = ""
+	}
+	for _, h := range fd.Hunks {
+		for _, ln := range h.Lines {
+			switch ln.Kind {
+			case "ADDED":
+				d.LinesAdded++
+			case "REMOVED":
+				d.LinesRemoved++
+			}
+		}
+	}
+	return d
+}

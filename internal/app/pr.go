@@ -5,8 +5,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/angelmsger/agent-cli-kit/output"
 	"github.com/angelmsger/bitbucket-cli/pkg/apiclient"
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
 	"github.com/spf13/cobra"
@@ -32,22 +34,28 @@ func newPRCmd(s *appState) *cobra.Command {
 
 func newPRListCmd(s *appState) *cobra.Command {
 	var (
-		repoArg, state, author, reviewer, source, target, query string
-		limit                                                   int
-		all                                                     bool
-		cursor                                                  string
+		repoArg, state, author, reviewer, source, target, query, updatedSince string
+		limit                                                                 int
+		all                                                                   bool
+		cursor                                                                string
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List pull requests in a repository",
-		Long: "List pull requests in a repository. Cloud applies --author and --reviewer\n" +
-			"server-side after resolving the user to a stable UUID. Data Center requires\n" +
-			"--all and filters the explicitly fetched repository history client-side.",
+		Long: "List pull requests in a repository. Cloud applies --author, --reviewer, and\n" +
+			"--updated-since server-side. Data Center requires --updated-since (for a\n" +
+			"bounded newest-first scan that stops early once older PRs are reached) or\n" +
+			"--all when using --author or --reviewer.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if repoArg == "" {
 				return cerrors.New(cerrors.CategoryUsage, "PR_NO_REPO",
 					"a repository is required").
 					WithNextSteps("Pass --repo <workspace>/<repo>")
+			}
+			sinceTime, err := parseUpdatedSince(updatedSince, time.Time{})
+			if err != nil {
+				return cerrors.Wrap(err, cerrors.CategoryUsage, "BAD_UPDATED_SINCE",
+					"invalid --updated-since value")
 			}
 			ref, err := resolveRepoRef(repoArg, defaultWorkspace(s, ""))
 			if err != nil {
@@ -61,10 +69,16 @@ func newPRListCmd(s *appState) *cobra.Command {
 			}
 			fetch := func(c string) (apiclient.ListResult[apiclient.PullRequest], error) {
 				return client.ListPRs(ctx, apiclient.PRListOpts{
-					ListOpts: apiclient.ListOpts{Limit: limit, Cursor: c},
-					Repo:     ref,
-					State:    state, Author: author, Reviewer: reviewer, FilterAll: all,
-					Source: source, Target: target, Query: query,
+					ListOpts:     apiclient.ListOpts{Limit: limit, Cursor: c},
+					Repo:         ref,
+					State:        state,
+					Author:       author,
+					Reviewer:     reviewer,
+					FilterAll:    all,
+					UpdatedSince: sinceTime,
+					Source:       source,
+					Target:       target,
+					Query:        query,
 				})
 			}
 			items, info, err := collectPage(fetch, cursor, all)
@@ -77,8 +91,10 @@ func newPRListCmd(s *appState) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&repoArg, "repo", "", "<workspace>/<repo> or Bitbucket repo URL")
 	f.StringVar(&state, "state", "OPEN", "OPEN | MERGED | DECLINED | ALL")
-	f.StringVar(&author, "author", "", "filter by author selector (Data Center requires --all)")
-	f.StringVar(&reviewer, "reviewer", "", "filter by reviewer selector (Data Center requires --all)")
+	f.StringVar(&author, "author", "", "filter by author selector (Data Center requires --updated-since or --all)")
+	f.StringVar(&reviewer, "reviewer", "", "filter by reviewer selector (Data Center requires --updated-since or --all)")
+	f.StringVar(&updatedSince, "updated-since", "",
+		"only PRs updated at or after this duration (e.g. 24h, 7d) or timestamp (RFC3339 / YYYY-MM-DD UTC); early-stops pagination on Data Center")
 	f.StringVar(&source, "source", "", "filter by source branch")
 	f.StringVar(&target, "target", "", "filter by destination branch")
 	f.StringVar(&query, "query", "", "server-side filter (Cloud `q=`)")
@@ -88,10 +104,10 @@ func newPRListCmd(s *appState) *cobra.Command {
 
 func newPRInboxCmd(s *appState) *cobra.Command {
 	var (
-		role, state, workspace, closedSince, myVote string
-		limit                                       int
-		all                                         bool
-		cursor                                      string
+		role, state, workspace, closedSince, updatedSince, myVote string
+		limit                                                     int
+		all                                                       bool
+		cursor                                                    string
 	)
 	cmd := &cobra.Command{
 		Use:   "inbox",
@@ -111,6 +127,11 @@ func newPRInboxCmd(s *appState) *cobra.Command {
 				return cerrors.Wrap(err, cerrors.CategoryUsage, "BAD_CLOSED_SINCE",
 					"invalid --closed-since value")
 			}
+			sinceTime, err := parseUpdatedSince(updatedSince, time.Time{})
+			if err != nil {
+				return cerrors.Wrap(err, cerrors.CategoryUsage, "BAD_UPDATED_SINCE",
+					"invalid --updated-since value")
+			}
 			if _, err := apiclient.NormalizeMyVoteFilter(myVote); err != nil {
 				return err
 			}
@@ -128,6 +149,7 @@ func newPRInboxCmd(s *appState) *cobra.Command {
 					State:              state,
 					Workspace:          ws,
 					ClosedSinceSeconds: closedSinceSeconds,
+					UpdatedSince:       sinceTime,
 					MyVote:             myVote,
 				})
 			}
@@ -146,6 +168,8 @@ func newPRInboxCmd(s *appState) *cobra.Command {
 		"Cloud workspace to scope reviewer / participant queries to (ignored on Data Center)")
 	f.StringVar(&closedSince, "closed-since", "",
 		"only PRs closed within this duration, such as 24h or 7d (Data Center only)")
+	f.StringVar(&updatedSince, "updated-since", "",
+		"only PRs updated at or after this duration (e.g. 24h, 7d) or timestamp (RFC3339 / YYYY-MM-DD UTC); early-stops newest-first pagination on Data Center")
 	addListFlags(cmd, &limit, &all, &cursor)
 	enumComplete(cmd, "role", "reviewer", "author", "participant", "any")
 	enumComplete(cmd, "state", "OPEN", "MERGED", "DECLINED", "ALL")
@@ -189,11 +213,16 @@ func newPRGetCmd(s *appState) *cobra.Command {
 				}
 				switch apiclient.PRScope(scope) {
 				case apiclient.PRScopeDiff:
-					diff, err := client.GetPRDiff(ctx, ref, id)
+					diff, err := client.GetPRDiffDetail(ctx, ref, id, "")
 					if err != nil {
 						return err
 					}
-					_, _ = fmt.Fprint(os.Stdout, diff)
+					if _, werr := fmt.Fprint(os.Stdout, diff.Text); werr != nil {
+						return werr
+					}
+					if diff.Truncated {
+						emitDiffTruncationNotice(refs[0], "", diff.TruncatedFiles)
+					}
 					return nil
 				case apiclient.PRScopeCommits:
 					items, info, err := collectPage(func(c string) (apiclient.ListResult[apiclient.Commit], error) {
@@ -401,7 +430,11 @@ func newPRDiffCmd(s *appState) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "diff <workspace>/<repo>/<id>",
 		Short: "Print the unified diff of a PR (use --path to scope to one file)",
-		Args:  cobra.ExactArgs(1),
+		Long: "Print the unified diff of a pull request (optionally scoped to one file with\n" +
+			"--path). When the server truncates a Data Center JSON diff, a structured\n" +
+			"`_notice` record with `truncated: true` and `truncated_files` is emitted on\n" +
+			"stderr after stdout so callers never mistake partial output for full coverage.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ref, id, err := resolvePRRef(args[0], apiclient.RepoRef{})
 			if err != nil {
@@ -421,23 +454,48 @@ func newPRDiffCmd(s *appState) *cobra.Command {
 				if ferr != nil {
 					return ferr
 				}
-				return s.emit(commentableRanges(files))
+				if err := s.emit(commentableRanges(files)); err != nil {
+					return err
+				}
+				var truncatedFiles []string
+				seen := map[string]bool{}
+				for _, f := range files {
+					if !f.Truncated {
+						continue
+					}
+					p := f.NewPath
+					if p == "" {
+						p = f.OldPath
+					}
+					if p == "" {
+						p = path
+					}
+					if p != "" && !seen[p] {
+						seen[p] = true
+						truncatedFiles = append(truncatedFiles, p)
+					}
+				}
+				if len(truncatedFiles) > 0 {
+					emitDiffTruncationNotice(args[0], path, truncatedFiles)
+				}
+				return nil
 			}
-			var diff string
-			if path != "" {
-				diff, err = client.GetPRDiffByPath(ctx, ref, id, path)
-			} else {
-				diff, err = client.GetPRDiff(ctx, ref, id)
-			}
+			detail, err := client.GetPRDiffDetail(ctx, ref, id, path)
 			if err != nil {
 				return err
 			}
+			diff := detail.Text
 			if lineNumbers {
 				// Annotate with an "old new" gutter so the agent can read the exact
 				// new-file line number to pass to `comment add --inline <path>:<line>`.
 				diff = apiclient.AnnotateDiffWithLineNumbers(diff)
 			}
-			_, _ = fmt.Fprint(os.Stdout, diff)
+			if _, werr := fmt.Fprint(os.Stdout, diff); werr != nil {
+				return werr
+			}
+			if detail.Truncated {
+				emitDiffTruncationNotice(args[0], path, detail.TruncatedFiles)
+			}
 			return nil
 		},
 	}
@@ -445,6 +503,34 @@ func newPRDiffCmd(s *appState) *cobra.Command {
 	cmd.Flags().BoolVar(&lineNumbers, "line-numbers", false, "prefix each line with its old/new file line numbers (for picking --inline lines)")
 	cmd.Flags().BoolVar(&commentable, "commentable", false, "list the new/old-side line numbers each file can carry an inline comment on")
 	return cmd
+}
+
+func emitDiffTruncationNotice(prRef, requestedPath string, truncatedFiles []string) {
+	files := truncatedFiles
+	if files == nil {
+		files = []string{}
+	}
+	hint := "The server truncated part of this diff. Do not treat the output as complete coverage."
+	steps := []string{
+		fmt.Sprintf("bitbucket-cli pr files %s --all", prRef),
+	}
+	if requestedPath == "" {
+		if len(files) > 0 {
+			steps = append([]string{fmt.Sprintf("bitbucket-cli pr diff %s --path %s", prRef, files[0])}, steps...)
+		} else {
+			steps = append([]string{fmt.Sprintf("bitbucket-cli pr diff %s --path <path>", prRef)}, steps...)
+		}
+	} else {
+		steps = append(steps, fmt.Sprintf("bitbucket-cli pr fetch %s   # inspect full diff locally", prRef))
+	}
+	output.EmitNotice(os.Stderr, map[string]any{
+		"_notice": map[string]any{
+			"truncated":       true,
+			"truncated_files": files,
+			"hint":            hint,
+			"next_steps":      steps,
+		},
+	})
 }
 
 // fileCommentable reports the inline-commentable line ranges for one file.
@@ -472,13 +558,19 @@ func commentableRanges(files []apiclient.FileDiff) []fileCommentable {
 }
 
 func newPRCommitsCmd(s *appState) *cobra.Command {
-	var limit int
-	var all bool
-	var cursor string
+	var (
+		limit  int
+		all    bool
+		cursor string
+		stat   bool
+	)
 	cmd := &cobra.Command{
 		Use:   "commits <workspace>/<repo>/<id>",
 		Short: "List commits included in a PR",
-		Args:  cobra.ExactArgs(1),
+		Long: "List commits included in a pull request. Pass --stat to attach per-commit\n" +
+			"file counts, line additions/deletions, and changed file summaries (compatible\n" +
+			"with both Cloud and Data Center).",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ref, id, err := resolvePRRef(args[0], apiclient.RepoRef{})
 			if err != nil {
@@ -500,9 +592,35 @@ func newPRCommitsCmd(s *appState) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if stat && len(items) > 0 {
+				errs := make([]error, len(items))
+				sem := make(chan struct{}, batchReadConcurrency)
+				var wg sync.WaitGroup
+				for i := range items {
+					wg.Add(1)
+					go func(idx int) {
+						defer wg.Done()
+						sem <- struct{}{}
+						defer func() { <-sem }()
+						st, serr := client.GetCommitStat(ctx, ref, items[idx].Hash)
+						if serr != nil {
+							errs[idx] = serr
+							return
+						}
+						items[idx].Stat = st
+					}(i)
+				}
+				wg.Wait()
+				for _, serr := range errs {
+					if serr != nil {
+						return serr
+					}
+				}
+			}
 			return s.emitList(items, info)
 		},
 	}
+	cmd.Flags().BoolVar(&stat, "stat", false, "include per-commit file counts and line additions/deletions")
 	addListFlags(cmd, &limit, &all, &cursor)
 	return cmd
 }

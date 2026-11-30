@@ -99,7 +99,7 @@
       <div class="card feat">
         <div class="feat-ico"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="18" r="3"/></svg></div>
         <h3>Diffstat &amp; merge readiness</h3>
-        <p><code>pr files</code> returns per-file change summary; <code>pr status</code> aggregates mergeability, conflicts, reviewers and CI build status.</p>
+        <p><code>pr files</code> paginates per-file diffstats and <code>pr commits --stat</code> summarizes per-commit churn; <code>pr status</code> aggregates mergeability, conflicts, reviewers, CI builds and nested-reply review state.</p>
       </div>
       <div class="card feat">
         <div class="feat-ico"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l4-4 4 4"/><path d="M8 3v10"/><path d="M16 17l4 4 4-4" transform="translate(-4 -4)"/><path d="M16 21V11"/></svg></div>
@@ -187,7 +187,7 @@ npm install -g @angelmsger/bitbucket-cli</pre>
     <div class="grid grid-3">
       <a class="card cmd-group" href="cli/#bitbucket-cli-pr">
         <span class="cg-name">pr</span>
-        <p>Full PR lifecycle (create adds the repository's default reviewers), diffstat, per-file diff, merge-readiness status, and local git fetch / checkout.</p>
+        <p>Full PR lifecycle, bounded <code>--updated-since</code> scans, paginated diffstats, commit churn stats, two-phase guarded reviews, and local git fetch / checkout.</p>
       </a>
       <a class="card cmd-group" href="cli/#bitbucket-cli-file">
         <span class="cg-name">file</span>
@@ -199,7 +199,7 @@ npm install -g @angelmsger/bitbucket-cli</pre>
       </a>
       <a class="card cmd-group" href="cli/#bitbucket-cli-comment">
         <span class="cg-name">comment</span>
-        <p>Post general or inline PR comments; reply to threads; react with emoji; edit and delete.</p>
+        <p>Post, filter (<code>--ai</code>, <code>--actor</code>, <code>--has-human-reply</code>), reply, react, resolve, edit (with <code>--content-file</code>), and delete PR comments.</p>
       </a>
       <a class="card cmd-group" href="cli/#bitbucket-cli-branch">
         <span class="cg-name">branch</span>

@@ -18,6 +18,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 func main() {
@@ -187,7 +188,28 @@ func routes() http.Handler {
 	})
 
 	prKey := "/rest/api/1.0/projects/{key}/repos/{slug}/pull-requests"
-	mux.HandleFunc("GET "+prKey, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET "+prKey, func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.URL.Query().Get("state"), "MERGED") {
+			if r.URL.Query().Get("start") == "99" {
+				http.Error(w, `{"errors":[{"message":"should have early-stopped before page 2"}]}`, http.StatusInternalServerError)
+				return
+			}
+			recentMerged := pr(20, "Recent Bob refactor", "MERGED")
+			recentMerged["author"] = map[string]any{"user": namedUser("bob"), "role": "AUTHOR", "approved": false, "status": "UNAPPROVED"}
+			recentMerged["updatedDate"] = time.Now().UTC().Add(-2 * time.Hour).UnixMilli()
+			oldMerged := pr(19, "Ancient Bob PR", "MERGED")
+			oldMerged["author"] = map[string]any{"user": namedUser("bob"), "role": "AUTHOR", "approved": false, "status": "UNAPPROVED"}
+			oldMerged["updatedDate"] = int64(1000)
+			writeJSON(w, map[string]any{
+				"values":        []any{recentMerged, oldMerged},
+				"size":          2,
+				"limit":         25,
+				"start":         0,
+				"isLastPage":    false,
+				"nextPageStart": 99,
+			})
+			return
+		}
 		bobPR := pr(2, "Bob cache change", "OPEN")
 		bobPR["author"] = map[string]any{"user": namedUser("bob"), "role": "AUTHOR", "approved": false, "status": "UNAPPROVED"}
 		bobPR["reviewers"] = []any{map[string]any{"user": namedUser("bob"), "role": "REVIEWER", "approved": false, "status": "UNAPPROVED"}}
@@ -217,6 +239,18 @@ func routes() http.Handler {
 			result["author"] = map[string]any{"user": namedUser("bob"), "role": "AUTHOR"}
 			result["reviewers"] = []any{map[string]any{"user": user(), "role": "REVIEWER", "status": status, "approved": id == 4}}
 		}
+		if id == 5 {
+			result = pr(id, "Nested reply review loop", "OPEN")
+			result["author"] = map[string]any{"user": namedUser("bob"), "role": "AUTHOR"}
+			result["properties"] = map[string]any{"commentCount": 0}
+			result["reviewers"] = []any{map[string]any{
+				"user":               user(),
+				"role":               "REVIEWER",
+				"status":             "NEEDS_WORK",
+				"approved":           false,
+				"lastReviewedCommit": "bbbb222",
+			}}
+		}
 		writeJSON(w, result)
 	})
 	mux.HandleFunc("GET /2.0/repositories/{workspace}/{repo}/pullrequests/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -234,10 +268,16 @@ func routes() http.Handler {
 	mux.HandleFunc("GET "+prKey+"/{id}/diff", func(w http.ResponseWriter, r *http.Request) {
 		// PR 2 emulates a Data Center instance that returns a JSON hunk model at
 		// the diff endpoint (ignoring Accept: text/plain) — the case that used to
-		// break inline comments. PR 1 keeps the plain-text path.
+		// break inline comments. PR 5 emulates a truncated JSON diff. PR 1 keeps
+		// the plain-text path.
 		if r.PathValue("id") == "2" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(jsonDiff("src/server.go")))
+			return
+		}
+		if r.PathValue("id") == "5" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"truncated":true,"diffs":[{"source":{"toString":"src/alpha.go"},"destination":{"toString":"src/alpha.go"},"truncated":true,"hunks":[{"sourceLine":1,"sourceSpan":1,"destinationLine":1,"destinationSpan":2,"segments":[{"type":"ADDED","lines":[{"destination":1,"line":"package alpha"}]}]}]}]}`))
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain")
@@ -252,7 +292,32 @@ func routes() http.Handler {
 			"isLastPage": true,
 		})
 	})
-	mux.HandleFunc("GET "+prKey+"/{id}/activities", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET "+prKey+"/{id}/activities", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") == "5" {
+			writeJSON(w, map[string]any{
+				"values": []any{
+					map[string]any{"id": 501, "action": "REVIEWED", "user": user(), "createdDate": 1000},
+					map[string]any{
+						"id": 502, "action": "COMMENTED", "commentAction": "ADDED", "user": user(), "createdDate": 500,
+						"commentAnchor": map[string]any{"path": "src/alpha.go", "line": 1, "lineType": "ADDED", "fileType": "TO"},
+						"comment": map[string]any{
+							"id": 9500, "version": 1, "text": "[[AI]](https://angelmsger.github.io/bitbucket-cli/) Nil deref on empty input.",
+							"author": user(), "createdDate": 500, "updatedDate": 600,
+							"state": "OPEN", "severity": "BLOCKER",
+							"comments": []any{
+								map[string]any{
+									"id": 9501, "version": 0, "text": "Guarded upstream by middleware.",
+									"author": namedUser("bob"), "createdDate": 2000, "updatedDate": 2000,
+									"state": "OPEN", "severity": "NORMAL",
+								},
+							},
+						},
+					},
+				},
+				"size": 2, "limit": 25, "start": 0, "isLastPage": true,
+			})
+			return
+		}
 		writeJSON(w, map[string]any{
 			"values": []any{
 				map[string]any{"id": 99, "action": "COMMENTED", "commentAction": "ADDED", "user": user(), "createdDate": 1, "comment": map[string]any{
@@ -312,6 +377,30 @@ func routes() http.Handler {
 	mux.HandleFunc("POST "+prKey+"/{id}/comments", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{
 			"id": 9100, "text": "added", "author": user(), "createdDate": 1, "version": 0,
+		})
+	})
+	mux.HandleFunc("GET "+prKey+"/{id}/comments/{cid}", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"id": atoi(r.PathValue("cid")), "text": "old body", "author": user(),
+			"createdDate": 1, "updatedDate": 1, "version": 1, "state": "OPEN", "severity": "NORMAL",
+		})
+	})
+	mux.HandleFunc("PUT "+prKey+"/{id}/comments/{cid}", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Text     string `json:"text"`
+			State    string `json:"state"`
+			Severity string `json:"severity"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.State == "" {
+			body.State = "OPEN"
+		}
+		if body.Severity == "" {
+			body.Severity = "NORMAL"
+		}
+		writeJSON(w, map[string]any{
+			"id": atoi(r.PathValue("cid")), "text": body.Text, "author": user(),
+			"createdDate": 1, "updatedDate": 2, "version": 2, "state": body.State, "severity": body.Severity,
 		})
 	})
 	// Comment reactions (Data Center 7.7+ comment-likes plugin). The mock's
@@ -408,6 +497,10 @@ func routes() http.Handler {
 	mux.HandleFunc("GET "+commitKey+"/{hash}", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, commit(r.PathValue("hash"), "feat: add login flow"))
 	})
+	mux.HandleFunc("GET "+commitKey+"/{hash}/diff", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(jsonDiff("src/server.go")))
+	})
 
 	// v0.2: source browsing + PR file-level + merge check + build status.
 	filesRoot := "/rest/api/1.0/projects/{key}/repos/{slug}/files"
@@ -437,7 +530,33 @@ func routes() http.Handler {
 		_ = r
 	})
 
-	mux.HandleFunc("GET "+prKey+"/{id}/changes", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET "+prKey+"/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") == "5" {
+			if r.URL.Query().Get("start") == "37" {
+				writeJSON(w, map[string]any{
+					"values": []any{
+						map[string]any{
+							"path":     map[string]string{"toString": "src/beta.go"},
+							"type":     "ADD",
+							"nodeType": "FILE",
+						},
+					},
+					"size": 1, "limit": 1000, "start": 37, "isLastPage": true,
+				})
+				return
+			}
+			writeJSON(w, map[string]any{
+				"values": []any{
+					map[string]any{
+						"path":     map[string]string{"toString": "src/alpha.go"},
+						"type":     "MODIFY",
+						"nodeType": "FILE",
+					},
+				},
+				"size": 1, "limit": 1000, "start": 0, "isLastPage": false, "nextPageStart": 37,
+			})
+			return
+		}
 		writeJSON(w, map[string]any{
 			"values": []any{
 				map[string]any{

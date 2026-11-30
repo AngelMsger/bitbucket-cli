@@ -61,6 +61,10 @@ func (c *apiClient) requireDCChangeRequest(ctx context.Context, req RequestChang
 	if err != nil {
 		return err
 	}
+	return checkDCChangeRequest(pr, req.Repo, req.ID, userSlug)
+}
+
+func checkDCChangeRequest(pr *PullRequest, repo RepoRef, id int, userSlug string) error {
 	needsWork, otherState := false, false
 	for _, group := range [][]Participant{pr.Reviewers, pr.Participants} {
 		for _, participant := range group {
@@ -78,7 +82,7 @@ func (c *apiClient) requireDCChangeRequest(ctx context.Context, req RequestChang
 		return cerrors.New(cerrors.CategoryConflict, "PR_NO_CHANGE_REQUEST",
 			"No confirmed Needs Work vote by the current user can be withdrawn.").
 			WithHint("The current vote was preserved. Read the participant state before retrying.").
-			WithNextSteps(fmt.Sprintf("bitbucket-cli pr get %s --scope full --fields reviewers,participants", normalizedPRRef(req.Repo, req.ID)))
+			WithNextSteps(fmt.Sprintf("bitbucket-cli pr get %s --scope full --fields reviewers,participants", normalizedPRRef(repo, id)))
 	}
 	return nil
 }

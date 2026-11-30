@@ -9,17 +9,34 @@ import (
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
 )
 
-// ListPRFiles returns the per-file diffstat of a PR — purely metadata, no
-// patch bytes. Use this before fetching individual file diffs to budget
-// context.
+// ListPRFiles returns the first page of the per-file diffstat of a PR — purely
+// metadata, no patch bytes. Use ListPRFilesPage to supply explicit pagination
+// options (--limit / --cursor / --all).
 //
 //	Cloud: GET /2.0/repositories/{ws}/{slug}/pullrequests/{id}/diffstat
 //	DC:    GET /rest/api/1.0/projects/{key}/repos/{slug}/pull-requests/{id}/changes
 func (c *apiClient) ListPRFiles(ctx context.Context, repo RepoRef, id int) (ListResult[Diffstat], error) {
-	if err := checkRepoRef(repo); err != nil {
+	return c.ListPRFilesPage(ctx, ListPRFilesOpts{Repo: repo, PRID: id})
+}
+
+// ListPRFilesPage returns one page of per-file diffstat entries for a PR,
+// exposing server continuation cursors on both Bitbucket Cloud (`next`) and
+// Bitbucket Data Center (`nextPageStart` when `isLastPage` is false).
+func (c *apiClient) ListPRFilesPage(ctx context.Context, opt ListPRFilesOpts) (ListResult[Diffstat], error) {
+	if err := checkRepoRef(opt.Repo); err != nil {
 		return ListResult[Diffstat]{}, err
 	}
+	if opt.PRID <= 0 {
+		return ListResult[Diffstat]{}, cerrors.New(cerrors.CategoryUsage, "PR_NO_ID", "a positive PR ID is required")
+	}
 	if c.flavor == FlavorCloud {
+		path := c.prDiffstatPath(opt.Repo, opt.PRID)
+		var q url.Values
+		if cloudFollowURL(opt.Cursor) {
+			path = opt.Cursor
+		} else if opt.Limit > 0 {
+			q = c.queryWithLimit(opt.Cursor, c.limitOf(opt.ListOpts))
+		}
 		var raw struct {
 			Values []struct {
 				Status       string `json:"status"`
@@ -34,7 +51,7 @@ func (c *apiClient) ListPRFiles(ctx context.Context, repo RepoRef, id int) (List
 			} `json:"values"`
 			Next string `json:"next"`
 		}
-		if err := c.getJSON(ctx, c.prDiffstatPath(repo, id), nil, &raw); err != nil {
+		if err := c.getJSON(ctx, path, q, &raw); err != nil {
 			return ListResult[Diffstat]{}, err
 		}
 		res := ListResult[Diffstat]{Next: cloudNextCursor(raw.Next)}
@@ -55,11 +72,21 @@ func (c *apiClient) ListPRFiles(ctx context.Context, repo RepoRef, id int) (List
 			}
 			res.Items = append(res.Items, d)
 		}
-		sortDiffstat(res.Items)
+		SortDiffstat(res.Items)
 		return res, nil
 	}
 	// Data Center: /changes returns paginated change records (no line counts;
 	// callers wanting line counts must fall back to /diff for the full patch).
+	// Default page size stays 1000 for single-page coverage of typical PRs while
+	// exposing nextPageStart whenever isLastPage is false.
+	limit := 1000
+	if opt.Limit > 0 {
+		limit = opt.Limit
+		if limit > 1000 {
+			limit = 1000
+		}
+	}
+	q := c.queryWithLimit(opt.Cursor, limit)
 	var raw struct {
 		Values []struct {
 			Path struct {
@@ -73,16 +100,12 @@ func (c *apiClient) ListPRFiles(ctx context.Context, repo RepoRef, id int) (List
 			Executable bool   `json:"executable"`
 			ContentID  string `json:"contentId"`
 		} `json:"values"`
-		IsLastPage bool `json:"isLastPage"`
-		Size       int  `json:"size"`
-		Limit      int  `json:"limit"`
+		dcPage
 	}
-	q := url.Values{}
-	q.Set("limit", "1000")
-	if err := c.getJSON(ctx, c.prChangesPath(repo, id), q, &raw); err != nil {
+	if err := c.getJSON(ctx, c.prChangesPath(opt.Repo, opt.PRID), q, &raw); err != nil {
 		return ListResult[Diffstat]{}, err
 	}
-	res := ListResult[Diffstat]{}
+	res := ListResult[Diffstat]{Next: nextOffsetToken(raw.dcPage)}
 	for _, v := range raw.Values {
 		d := Diffstat{
 			Path:   v.Path.ToString,
@@ -93,7 +116,7 @@ func (c *apiClient) ListPRFiles(ctx context.Context, repo RepoRef, id int) (List
 		}
 		res.Items = append(res.Items, d)
 	}
-	sortDiffstat(res.Items)
+	SortDiffstat(res.Items)
 	return res, nil
 }
 
@@ -103,15 +126,15 @@ func (c *apiClient) ListPRFiles(ctx context.Context, repo RepoRef, id int) (List
 //	Cloud: GET /2.0/.../pullrequests/{id}/diff?path=<path>
 //	DC:    GET /rest/api/1.0/.../pull-requests/{id}/diff/{path}
 func (c *apiClient) GetPRDiffByPath(ctx context.Context, repo RepoRef, id int, p string) (string, error) {
-	if err := checkRepoRef(repo); err != nil {
-		return "", err
-	}
 	if strings.TrimSpace(p) == "" {
 		return "", cerrors.New(cerrors.CategoryUsage, "DIFF_NO_PATH",
 			"--path is required for per-file diff")
 	}
-	endpoint, query := c.prDiffEndpoint(repo, id, p)
-	return c.fetchDiffText(ctx, endpoint, query)
+	detail, err := c.GetPRDiffDetail(ctx, repo, id, p)
+	if err != nil {
+		return "", err
+	}
+	return detail.Text, nil
 }
 
 // ListPRThreads groups all PR comments into review threads — one thread per
@@ -220,9 +243,9 @@ func normalizeDiffstatStatus(s string) string {
 	return strings.ToLower(s)
 }
 
-// sortDiffstat orders entries so the biggest changes surface first; ties keep
+// SortDiffstat orders entries so the biggest changes surface first; ties keep
 // path order for stability.
-func sortDiffstat(ds []Diffstat) {
+func SortDiffstat(ds []Diffstat) {
 	sort.SliceStable(ds, func(i, j int) bool {
 		si := ds[i].LinesAdded + ds[i].LinesRemoved
 		sj := ds[j].LinesAdded + ds[j].LinesRemoved

@@ -19,10 +19,27 @@ bitbucket-cli pr inbox --role reviewer --fields ref \
   | bitbucket-cli pr status - --format json
 ```
 
-Use each item's `my_review` (`vote`, `voted_at`, `updated_after_my_vote`,
-`unresolved_thread_count`) to skip PRs only when `updated_after_my_vote` is
-explicitly `false` (treat omitted/unknown as needing inspection), and batch
-`pr get -` or `pr threads -` for the remaining targets.
+Use each item's `my_review` and `pr.comment_count` before fetching full threads
+or diffs:
+
+- **`last_reviewed_commit` vs `source.commit`** (Data Center): exact SHA match
+  checks whether new commits were pushed since your vote.
+- **`my_threads_replied_after_vote`**: traverses the complete nested reply tree
+  for non-self additions or edits after `voted_at` in threads you started or
+  joined.
+- **`my_comment_count`**: confirms whether an active `needs_work` vote already
+  has public rationale comments without pulling threads first.
+- **`pr.comment_count`**: explicit `0` means confirmed zero comments (safe to
+  skip thread reads); omitted means unknown (do not skip).
+
+Skip a previously voted PR only when `updated_after_my_vote` is explicitly
+`false` **and** `my_threads_replied_after_vote` is explicitly `false` (treat
+omitted/unknown on either field — including older CLIs that lacked nested DC
+reply traversal — as needing inspection). Remember remaining pruning limits:
+deleted comments, timestamp-less `task`/`resolved` state flips, and
+`destination.branch` retargets or destination-commit advances are not guaranteed
+to flip `updated_after_my_vote`, so check `pr.destination` and run fresh reads
+before any write. Batch `pr get -` or `pr threads -` for remaining targets.
 
 ## Group by verified dependencies
 
@@ -33,17 +50,30 @@ order against each PR's actual target (`pr get <ref> --scope full` shows
 `destination.branch`), assess combined compatibility, and keep one verdict per
 PR. A defect in one PR does not automatically block a related PR.
 
+When reviewing a multi-day PR series by the same author, check recent merged PRs
+and their settled discussions before repeating earlier design tradeoffs:
+
+```sh
+bitbucket-cli pr list --repo <ws>/<repo> --author <user> \
+  --state MERGED --updated-since 7d
+```
+
+On Data Center, `--updated-since` uses newest-first ordering and stops early
+once older PRs are reached, avoiding a full-repository `--all` scan.
+
 ## Delegate when it pays
 
 When delegation is available and allowed, assign independent PRs or dependency
 groups to subagents. Keep a tightly coupled group with one owner; split a large
-PR by coherent component or risk, with the coordinator owning cross-component
-interactions. Avoid one agent per file and avoid several agents repeating the
-full review. Without delegation, use the same grouping sequentially.
+PR by coherent component, thematic commit (`pr commits <ref> --all --stat`), or
+risk, with the coordinator owning cross-component interactions. Avoid one agent
+per file and avoid several agents repeating the full review. Without delegation,
+use the same grouping sequentially.
 
 Give each worker:
 
-- the PR refs, pinned `source.commit` / `destination.commit`, and merge-base;
+- the PR refs, pinned `source.commit`, `destination.branch`,
+  `destination.commit`, and merge-base;
 - verified repository or worktree paths (`pr fetch` shares refs across
   worktrees, so the coordinator serializes fetches and workers use pinned
   commits and separate worktrees when tests or tools write files);

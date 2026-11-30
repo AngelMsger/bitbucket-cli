@@ -52,7 +52,7 @@ func (c *apiClient) ListPRComments(ctx context.Context, opt ListPRCommentsOpts) 
 		// "comments" array, so a plain map would silently drop every reply. The
 		// inline anchor is hoisted to the activity (a.CommentAnchor), not the
 		// comment, so it is threaded in here and applied to the root.
-		flattenDCComment(opt.PRID, 0, a.CommentAnchor, *a.Comment, &res.Items)
+		flattenDCCommentWithURL(c.baseURL, opt.Repo, opt.PRID, 0, a.CommentAnchor, *a.Comment, &res.Items)
 	}
 	return res, nil
 }
@@ -75,7 +75,7 @@ func (c *apiClient) AddPRComment(ctx context.Context, req AddPRCommentReq) (*Com
 	if err := c.doWriteJSON(ctx, method, path, nil, payload, &raw, commentWriteTarget(req.Repo, req.PRID, 0)); err != nil {
 		return nil, err
 	}
-	cm := mapDCComment(req.PRID, raw)
+	cm := mapDCCommentWithURL(c.baseURL, req.Repo, req.PRID, raw)
 	return &cm, nil
 }
 
@@ -161,7 +161,7 @@ func (c *apiClient) UpdatePRComment(ctx context.Context, req UpdatePRCommentReq)
 	if err := c.doWriteJSON(ctx, method, path, nil, payload, &raw, commentWriteTarget(req.Repo, req.PRID, req.ID)); err != nil {
 		return nil, err
 	}
-	cm := mapDCComment(req.PRID, raw)
+	cm := mapDCCommentWithURL(c.baseURL, req.Repo, req.PRID, raw)
 	return &cm, nil
 }
 
@@ -184,7 +184,7 @@ func (c *apiClient) buildUpdatePRComment(ctx context.Context, req UpdatePRCommen
 		err = gerr
 		return
 	}
-	payload = map[string]any{"text": req.Content, "version": current.Version}
+	payload = map[string]any{"text": req.Content, "version": current.versionValue()}
 	return
 }
 
@@ -215,7 +215,7 @@ func (c *apiClient) ResolvePRComment(ctx context.Context, req ResolvePRCommentRe
 	if derr := c.doWriteJSON(ctx, method, path, nil, payload, &raw, commentWriteTarget(req.Repo, req.PRID, req.ID)); derr != nil {
 		return nil, derr
 	}
-	cm := mapDCComment(req.PRID, raw)
+	cm := mapDCCommentWithURL(c.baseURL, req.Repo, req.PRID, raw)
 	return &cm, nil
 }
 
@@ -247,7 +247,7 @@ func (c *apiClient) buildResolvePRComment(ctx context.Context, req ResolvePRComm
 		err = gerr
 		return
 	}
-	payload = map[string]any{"state": state, "version": current.Version}
+	payload = map[string]any{"state": state, "version": current.versionValue()}
 	return
 }
 
@@ -289,6 +289,6 @@ func (c *apiClient) buildDeletePRComment(ctx context.Context, req DeletePRCommen
 		err = gerr
 		return
 	}
-	path += "?version=" + strconv.Itoa(current.Version)
+	path += "?version=" + strconv.Itoa(current.versionValue())
 	return
 }

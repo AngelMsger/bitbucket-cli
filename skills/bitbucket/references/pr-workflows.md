@@ -8,19 +8,27 @@ When the user pastes a PR URL or names `<workspace>/<repo>/<id>`:
 
 1. **Merge readiness and incremental pruning first** — `bitbucket-cli pr status <ref>`
    returns mergeable + conflicts + reviewer states + CI builds + `my_review`
-   (`vote`, `voted_at`, `latest_commit_at`, `updated_after_my_vote`,
-   `unresolved_thread_count`). Accepts multiple refs or `-` from stdin. For
+   (`vote`, `voted_at`, `latest_commit_at`, `last_reviewed_commit`,
+   `my_threads_replied_after_vote`, `my_comment_count`, `updated_after_my_vote`,
+   `unresolved_thread_count`) and `pr.comment_count` (`0` = confirmed zero
+   comments; omitted = unknown). Accepts multiple refs or `-` from stdin. For
    incremental review, list open `pr inbox` PRs including previously voted ones
    (each item exposes `my_vote`, `source.commit`, and `updated_at`) and skip
-   only when `updated_after_my_vote` is explicitly `false`; reserve
-   `--my-vote unvoted` for first-review-only runs.
+   only when both `updated_after_my_vote` and `my_threads_replied_after_vote`
+   are explicitly `false`; reserve `--my-vote unvoted` for first-review-only
+   runs.
 2. **Diffstat (per-file metadata) next** — `bitbucket-cli pr files <ref>`
    returns one row per changed file with `path / status / added / removed`,
-   sorted by churn. **Diffstat-first** is the right default for large PRs —
-   don't pull the whole patch until you know which files matter.
-3. **Per-file diff** — `bitbucket-cli pr diff <ref> --path <path>` returns
-   just one file's unified patch. The full `pr diff <ref>` (no `--path`) is
-   still available when you really want the whole patch.
+   sorted by churn, with full pagination (`--limit`, `--cursor`, `--all`) across
+   both Cloud and Data Center (never silently stopping at 1,000 files on DC).
+   **Diffstat-first** is the right default for large PRs — don't pull the whole
+   patch until you know which files matter.
+3. **Per-file diff & truncation notices** — `bitbucket-cli pr diff <ref> --path <path>`
+   returns one file's unified patch. The full `pr diff <ref>` (no `--path`) is
+   available when you want the whole patch. When Data Center truncates a JSON
+   diff (at response, file, hunk, segment, or line level), stderr emits
+   `{"_notice":{"truncated":true,"truncated_files":[...],...}}` after stdout so
+   partial output is never mistaken for complete coverage.
 4. **Local fetch** — `bitbucket-cli pr fetch <ref>` (or `pr checkout`) inspects
    `git remote -v`, verifies normalized remote URLs against the PR's destination
    repository and deployment (preferring `upstream` over `origin`, or failing
@@ -28,10 +36,13 @@ When the user pastes a PR URL or names `<workspace>/<repo>/<id>`:
    aliases), and prints (or `--exec`s) the `git` commands plus a merge-base
    `review_diff`. Displayed remote URLs are credential-redacted. See
    `reviewing-locally.md` › "Local checkout".
-5. **Commits / activity / threads** — `pr commits` / `pr activity` / `pr threads`
-   enumerate commits, timeline, and grouped review threads. `pr get`, `pr status`,
-   and `pr threads` all accept multiple refs or `-` from stdin with bounded
-   concurrency and `{items, has_more}` partial-failure reporting.
+5. **Commits / activity / threads** — `pr commits` (`--stat` attaches
+   per-commit `files_changed`, `added`, `removed`, `truncated?`, `files?`),
+   `pr activity`, and `pr threads` (`--unresolved`, `--comment`, `--ai`,
+   `--actor <user|me>`, `--has-human-reply`) enumerate commits, timeline, and
+   grouped review threads. `pr get`, `pr status`, and `pr threads` all accept
+   multiple refs or `-` from stdin with bounded concurrency and
+   `{items, has_more}` partial-failure reporting.
 
 The PR record itself comes from `pr get <ref> --scope summary|full` (`full`
 adds the description and reviewer detail); `--scope diff|commits|activity`
@@ -80,23 +91,26 @@ Run the inbox query separately for `OPEN`, `MERGED`, and `DECLINED` when all
 three states matter; `--closed-since` describes the PR's close time and is not
 an update-time filter. Bitbucket Cloud has no equivalent cross-repository
 close-time filter, so it rejects `--closed-since` rather than silently treating
-`updated_on` as the same concept. On Cloud, feed known PR refs (for example,
-refs retained by the scheduled agent while they were in its inbox) to
+`updated_on` as the same concept. Both `pr inbox` and `pr list` also accept
+`--updated-since <duration|timestamp>` (e.g. `7d`, `24h`, RFC3339, or
+`YYYY-MM-DD` UTC), which filters by `updated_on` on Cloud and uses newest-first
+early-stopping pagination on Data Center. On Cloud, feed known PR refs (for
+example, refs retained by the scheduled agent while they were in its inbox) to
 `pr activity`.
 
 `pr inbox` is always scoped to the authenticated user. `pr activity --actor
 <user>` can filter timelines for another user after the PR refs are known, but
 it does not widen the candidate set. For each known repository, `pr list --repo
-<project>/<repo> --author <user> --all` and `--reviewer <user> --all` provide
-repository-scoped Data Center discovery; `--all` is mandatory because the
-server has no native user predicate and filtering a single server page would
-break pagination correctness. Cloud resolves the selector and filters natively,
-so it does not require `--all`. The Data Center scan can be expensive for a
-large repository; narrow `--state` whenever possible. Data Center's dashboard
-endpoint still has no arbitrary-user selector, and a complete substitute would
-require an unbounded scan across accessible projects and repositories. The CLI
-deliberately does not present such a scan as complete. Treat cross-repository
-results for another user as partial coverage.
+<project>/<repo> --author <user> --updated-since 7d` (or `--reviewer <user>`)
+provides a bounded newest-first Data Center scan that stops early once older
+PRs are reached; `--all` remains available when a full-repository scan is truly
+needed, and one of `--updated-since` or `--all` is mandatory on Data Center
+because the server has no native user predicate. Cloud resolves the selector
+and filters natively. Narrow `--state` whenever possible. Data Center's
+dashboard endpoint still has no arbitrary-user selector, and a complete
+substitute would require an unbounded scan across accessible projects and
+repositories. The CLI deliberately does not present such a scan as complete.
+Treat cross-repository results for another user as partial coverage.
 
 ## Reviewing
 
@@ -105,16 +119,20 @@ and [publication rules](reviewing-locally.md#decide-what-to-publish) before chan
 PR state. An authorized approval needs no companion comment. For
 permission failures, use [PR permissions and recovery](pr-permissions.md).
 
-- Composite review: `bitbucket-cli pr review <ref> --verdict <approve|request-changes|comment-only> --expected-source-commit <sha> --input <file|->`
-  (`--dry-run` previews all planned requests). Phase 1 checks `source.commit`
-  (`PR_HEAD_MOVED` on mismatch) and resolves every inline anchor (retrying
-  truncated files via per-path diff) before sending any write. Phase 2 posts
-  comments sequentially, rechecks `source.commit` immediately before voting, and
-  on Data Center sends `lastReviewedCommit` on `PUT /participants/{user}` for
-  both verdicts so the server rejects stale votes; a mid-flight failure or drift
-  prints `posted_comments`, `failed_item`, and `vote_applied` on stdout and
-  exits with `REVIEW_PARTIAL_FAILURE` for idempotent recovery (Cloud lacks a
-  commit-pinned vote endpoint, so a minimal server-side race window remains).
+- Composite review: `bitbucket-cli pr review <ref> --verdict <approve|request-changes|withdraw-request-changes|unapprove|comment-only> --expected-source-commit <sha> --expected-destination-branch <branch> --input <file|->`
+  (`--dry-run` previews all planned requests; `--expected-destination-commit`
+  guards base-branch advances too, and `--input` also supports
+  `resolve_comments: [<id>, ...]`). Phase 1 checks `source.commit`
+  (`PR_HEAD_MOVED`), `destination.branch`/`destination.commit`
+  (`PR_TARGET_MOVED`), inline anchors (retrying truncated files via per-path
+  diff), resolution plans, and the Data Center `NEEDS_WORK` withdrawal guard
+  before sending any write. Phase 2 posts comments and resolves threads
+  sequentially, rechecks source/destination targets and withdrawal state
+  immediately before voting, and on Data Center sends `lastReviewedCommit` on
+  `PUT /participants/{user}` for approve/request-changes; a mid-flight failure
+  or drift prints `posted_comments`, `resolved_comments`, `failed_item`, and
+  `vote_applied` on stdout and exits with `REVIEW_PARTIAL_FAILURE` for
+  idempotent recovery.
 - Approve: `bitbucket-cli pr approve <ref>`
 - Withdraw: `bitbucket-cli pr unapprove <ref>`
 - Request changes: `bitbucket-cli pr request-changes <ref>` (aliases:

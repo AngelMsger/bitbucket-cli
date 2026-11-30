@@ -89,6 +89,26 @@ func parseClosedSince(value string) (int64, error) {
 	return seconds, nil
 }
 
+func parseUpdatedSince(value string, now time.Time) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if d, err := parseActivityDuration(value); err == nil {
+		if d <= 0 {
+			return time.Time{}, fmt.Errorf("use a positive duration (e.g. 24h, 7d) or an RFC3339 timestamp / YYYY-MM-DD UTC date")
+		}
+		return now.Add(-d).UTC(), nil
+	}
+	if t, err := parseActivityInstant(value); err == nil {
+		return t.UTC(), nil
+	}
+	return time.Time{}, fmt.Errorf("use a positive duration (e.g. 24h, 7d) or an RFC3339 timestamp / YYYY-MM-DD UTC date")
+}
+
 func parseActivityInstant(value string) (time.Time, error) {
 	value = strings.TrimSpace(value)
 	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {

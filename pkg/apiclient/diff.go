@@ -80,14 +80,47 @@ func FindFileDiff(files []FileDiff, path string) *FileDiff {
 // silently empty model — the difference between "this PR has no diff" and "the
 // CLI could not read the diff the server sent".
 func parseDiff(body, contentType string) ([]FileDiff, error) {
+	files, _, err := parseDiffDetail(body, contentType)
+	return files, err
+}
+
+func parseDiffDetail(body, contentType string) ([]FileDiff, bool, error) {
 	if isJSONDiff(contentType, body) {
-		files, err := parseDCJSONDiff(body)
+		files, respTruncated, err := parseDCJSONDiffDetail(body)
 		if err != nil {
-			return nil, errDiffParse(contentType, body, err)
+			return nil, false, errDiffParse(contentType, body, err)
 		}
-		return files, nil
+		return files, respTruncated, nil
 	}
-	return parseUnifiedToFiles(body), nil
+	return parseUnifiedToFiles(body), false, nil
+}
+
+// truncatedDiffPaths returns the deduplicated file paths marked truncated in
+// encounter order. When files is empty or paths are absent and fallbackPath is
+// non-empty, fallbackPath is returned.
+func truncatedDiffPaths(files []FileDiff, fallbackPath string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, f := range files {
+		if !f.Truncated {
+			continue
+		}
+		p := f.NewPath
+		if p == "" {
+			p = f.OldPath
+		}
+		if p == "" {
+			p = fallbackPath
+		}
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 && fallbackPath != "" {
+		out = append(out, fallbackPath)
+	}
+	return out
 }
 
 // isJSONDiff reports whether the diff body should be decoded as Bitbucket's JSON
@@ -142,43 +175,61 @@ type dcHunk struct {
 	DestinationLine int         `json:"destinationLine"`
 	DestinationSpan int         `json:"destinationSpan"`
 	Segments        []dcSegment `json:"segments"`
+	Truncated       bool        `json:"truncated"`
 }
 
 type dcSegment struct {
-	Type  string       `json:"type"` // ADDED | REMOVED | CONTEXT
-	Lines []dcDiffJSON `json:"lines"`
+	Type      string       `json:"type"` // ADDED | REMOVED | CONTEXT
+	Lines     []dcDiffJSON `json:"lines"`
+	Truncated bool         `json:"truncated"`
 }
 
 type dcDiffJSON struct {
 	Source      int    `json:"source"`
 	Destination int    `json:"destination"`
 	Line        string `json:"line"`
+	Truncated   bool   `json:"truncated"`
 }
 
 // parseDCJSONDiff maps Data Center's JSON diff into FileDiffs. The segment type
 // is authoritative — it gives ADDED/REMOVED/CONTEXT directly, so the resolved
 // anchor's LineType never falls back to the historical CONTEXT guess.
 func parseDCJSONDiff(body string) ([]FileDiff, error) {
+	files, _, err := parseDCJSONDiffDetail(body)
+	return files, err
+}
+
+func parseDCJSONDiffDetail(body string) ([]FileDiff, bool, error) {
 	var resp dcDiffResponse
 	if err := json.Unmarshal([]byte(body), &resp); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	files := make([]FileDiff, 0, len(resp.Diffs))
 	for _, d := range resp.Diffs {
+		fileTruncated := d.Truncated || resp.Truncated
 		fd := FileDiff{
 			OldPath:   pathOf(d.Source),
 			NewPath:   pathOf(d.Destination),
 			Binary:    d.Binary,
-			Truncated: d.Truncated || resp.Truncated,
+			Truncated: fileTruncated,
 		}
 		for _, h := range d.Hunks {
+			if h.Truncated {
+				fd.Truncated = true
+			}
 			hunk := DiffHunk{
 				OldStart: h.SourceLine, OldCount: h.SourceSpan,
 				NewStart: h.DestinationLine, NewCount: h.DestinationSpan,
 			}
 			for _, seg := range h.Segments {
+				if seg.Truncated {
+					fd.Truncated = true
+				}
 				kind := strings.ToUpper(strings.TrimSpace(seg.Type))
 				for _, ln := range seg.Lines {
+					if ln.Truncated {
+						fd.Truncated = true
+					}
 					dl := DiffLine{Kind: kind, Text: ln.Line}
 					switch kind {
 					case "ADDED":
@@ -196,7 +247,7 @@ func parseDCJSONDiff(body string) ([]FileDiff, error) {
 		}
 		files = append(files, fd)
 	}
-	return files, nil
+	return files, resp.Truncated, nil
 }
 
 func pathOf(p *dcDiffPath) string {

@@ -60,6 +60,7 @@ type Reader interface {
 	GetBranch(ctx context.Context, repo RepoRef, name string) (*Branch, error)
 
 	GetCommit(ctx context.Context, repo RepoRef, hash string) (*Commit, error)
+	GetCommitStat(ctx context.Context, repo RepoRef, hash string) (*CommitStat, error)
 	ListCommits(ctx context.Context, opt ListCommitsOpts) (ListResult[Commit], error)
 	CompareCommits(ctx context.Context, req CompareCommitsReq) (ListResult[Commit], error)
 
@@ -70,7 +71,9 @@ type Reader interface {
 
 	// v0.2: PR file-level operations.
 	ListPRFiles(ctx context.Context, repo RepoRef, id int) (ListResult[Diffstat], error)
+	ListPRFilesPage(ctx context.Context, opt ListPRFilesOpts) (ListResult[Diffstat], error)
 	GetPRDiffByPath(ctx context.Context, repo RepoRef, id int, path string) (string, error)
+	GetPRDiffDetail(ctx context.Context, repo RepoRef, id int, path string) (*PRDiffResult, error)
 	GetPRFileDiffs(ctx context.Context, repo RepoRef, id int, path string) ([]FileDiff, error)
 	ListPRThreads(ctx context.Context, repo RepoRef, id int) (ListResult[Thread], error)
 

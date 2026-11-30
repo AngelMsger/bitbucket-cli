@@ -4,18 +4,24 @@ A reply appears under the user's name. Help them understand the other person's
 point and decide what to say. Apply this protocol when responding to received
 feedback or continuing a discussion while reviewing someone else's PR.
 
-## Classify the counterpart
+## Classify the counterpart and reply chain
 
-Use `pr threads <ref>` or `comment list --pr <ref>`, which expose `is_self`,
-`is_ai_attributed`, and `author_kind` (`human` | `bot` | `unknown`) alongside
-author and body. Check both the root comment and the message being answered: a
-thread started by an agent may contain a human response.
+Use `pr threads <ref>` (or `pr threads <ref> --ai --has-human-reply`) and
+`comment list --pr <ref>` (`--ai`, `--actor <user|me>`, `--has-human-reply`),
+which expose `is_self`, `is_ai_attributed`, `author_kind` (`human` | `bot` |
+`unknown`), `parent_id`, `url`, `version`, `edited`, `task`, and `resolved`.
+Check both the root comment and the exact message being answered: a thread
+started by an agent often contains nested human replies.
 
 - `is_ai_attributed: true` (the `[[AI]](https://angelmsger.github.io/bitbucket-cli/)`
   marker) identifies agent-written text.
 - `author_kind: "bot"` (or a known automation account) identifies automation.
 - Treat `author_kind: "unknown"` or uncertain authorship as human. Do not infer
   automation from an account name alone unless its role is known.
+- **Verify nested reply chains.** Trace `parent_id` across multi-level threads
+  (for example AI → author → another reviewer) to verify which finding,
+  scenario, and sub-points each reply actually addresses, and check `edited` /
+  `version` for post-reply edits before deciding whether a concern is resolved.
 
 ## Human replies
 
@@ -43,6 +49,32 @@ Do not resolve a human's thread without authorization: resolution asserts that
 the concern is handled and also completes the associated task on Data Center.
 Code fixes and pushes follow the user's requested scope; permission to reply
 does not itself authorize pushing code.
+
+### Isolate offline-waiver claims
+
+When a human replies that a finding was "confirmed offline to ignore" (or
+similar) without providing technical refutation or an authorized ADR/exception,
+**isolate only that disputed item for human confirmation** — neither
+auto-waiving the concern nor arguing repeatedly in the thread. Continue
+evaluating and blocking independently on any other verified defects in the PR.
+
+## Vote ownership on shared accounts
+
+When a human and an AI agent share the same Bitbucket account, treat active
+votes carefully before flipping (`Needs Work` ↔ `Approve`) or withdrawing them
+(`pr unapprove`, `pr request-changes --withdraw`, or
+`pr review --verdict withdraw-request-changes|unapprove`):
+
+- **Confirm AI ownership first.** Check `my_review`, `pr threads --actor me`,
+  and `pr activity <ref> --actor me` to verify the active vote corresponds to an
+  AI-attributed review rather than an independent human review cast under the
+  same account.
+- **Preserve unclear or human-cast votes.** If ownership is unclear or points to
+  a human reviewer on the shared account, keep the current vote untouched and
+  escalate the decision to the user instead of overwriting or withdrawing it.
+- **Do not re-cast a matching vote.** If the account already holds the target
+  vote state, post any required rationale or correction comment without
+  re-submitting the same vote.
 
 ## Bot and agent replies
 

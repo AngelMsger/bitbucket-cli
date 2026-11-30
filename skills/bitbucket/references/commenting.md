@@ -153,9 +153,15 @@ an app `author.type`) take a lighter path. See `replying-to-people.md`.
 ```sh
 bitbucket-cli comment list   --pr myws/myrepo/42
 bitbucket-cli comment update --pr myws/myrepo/42 9876 --content "[[AI]](https://angelmsger.github.io/bitbucket-cli/) Revised: looks good now."
+bitbucket-cli comment update --pr myws/myrepo/42 9876 --content-file revised.md   # exact bytes, no escape decoding
 bitbucket-cli comment delete --pr myws/myrepo/42 9876 --yes
 bitbucket-cli comment delete --pr myws/myrepo/42 9876 9877 9878 --yes   # batch
 ```
+
+Use `--content-file` on `comment update` (just like `comment add`) whenever a
+revised comment contains code blocks, backslashes, or literal `\n` sequences so
+no escape decoding runs; `--content` and `--content-file` are mutually
+exclusive.
 
 `comment delete` accepts several IDs (or a single `-` to read newline-separated
 IDs from stdin). With more than one it prints an `{items, has_more}` aggregate
@@ -164,33 +170,42 @@ non-zero on any failure. `--yes` / `--dry-run` cover the whole batch.
 
 ## Resolution, task & authorship metadata
 
-Each listed comment (`comment list` and `pr threads`) carries triage and
-authorship signals projectable via `--fields`:
+Each listed comment (`comment list` and `pr threads`) carries triage, reply
+tree, and authorship signals projectable via `--fields`:
 
-- `resolved` — `true` when the comment's thread has been marked resolved.
-  Cloud derives it from the comment's `resolution` object; Data Center from
-  `state == "RESOLVED"`.
-- `task` — `true` for an actionable review task (Data Center `severity ==
-  "BLOCKER"`). Cloud tasks live on a separate endpoint and are not surfaced yet,
-  so `task` is currently DC-only.
+- `parent_id` — direct parent comment ID for nested replies (omitted on root
+  comments).
+- `url` — official comment permalink on both Cloud and Data Center.
+- `version` and `edited` — server comment version (including `0` on Data
+  Center) and whether the comment was edited (`version > 0` or
+  `updated_at > created_at`).
+- `resolved` — always emitted (`true` / `false`). Cloud derives it from the
+  comment's `resolution` object; Data Center from `state == "RESOLVED"`.
+- `task` — always emitted (`true` / `false`). `true` for an actionable review
+  task (Data Center `severity == "BLOCKER"`). Cloud tasks live on a separate
+  endpoint and are not surfaced yet.
 - `is_self` — `true` when the comment's author matches the authenticated user
   (omitted when identity cannot be resolved).
-- `is_ai_attributed` — `true` when the body contains the standard `[[AI]](...)`
-  attribution marker.
+- `is_ai_attributed` — `true` when the body begins with the standard
+  `[[AI]](...)` attribution marker.
 - `author_kind` — `human`, `bot`, or `unknown` derived from the platform's
   `author.type` metadata (never guessed from display names).
 
-Filter to just the comments that still need attention:
+Filter comments or threads directly:
 
 ```sh
-bitbucket-cli comment list --pr myws/myrepo/42 --unresolved   # drop resolved threads
-bitbucket-cli comment list --pr myws/myrepo/42 --tasks        # only actionable tasks
-bitbucket-cli comment list --pr myws/myrepo/42 --fields id,resolved,task,is_self,is_ai_attributed,author_kind
+bitbucket-cli comment list --pr myws/myrepo/42 --unresolved              # drop resolved threads
+bitbucket-cli comment list --pr myws/myrepo/42 --tasks                   # only actionable tasks
+bitbucket-cli comment list --pr myws/myrepo/42 --ai --has-human-reply    # AI threads with human replies
+bitbucket-cli comment list --pr myws/myrepo/42 --actor me                # comments by me (or a user selector)
+bitbucket-cli pr threads myws/myrepo/42 --ai --has-human-reply           # grouped threads with AI + human reply
+bitbucket-cli comment list --pr myws/myrepo/42 --fields id,parent_id,url,version,edited,resolved,task,is_self,is_ai_attributed,author_kind
 ```
 
-The same `--unresolved` flag exists on `pr threads` and is the recommended entry
-point for triaging *received* review feedback — see
-`responding-to-review-comments.md`.
+`pr threads` supports `--unresolved`, `--comment <id>`, `--ai`, `--actor
+<user|me>`, and `--has-human-reply`, making it the recommended entry point for
+both triaging *received* feedback (`references/responding-to-review-comments.md`)
+and re-reviewing human replies to AI comments.
 
 Set the resolution too, not just read it:
 

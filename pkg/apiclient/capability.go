@@ -102,7 +102,7 @@ var capabilitySupport = map[Capability]map[Flavor]Support{
 	CapPRListUserFilters: {
 		FlavorCloud: {Level: SupportNative},
 		FlavorDataCenter: {Level: SupportEmulated,
-			Reason: "Data Center has no server-side PR author/reviewer filter; --all performs an explicit repository-scoped scan"},
+			Reason: "Data Center has no server-side PR author/reviewer filter; pass --updated-since for a bounded recent scan or --all for a full repository scan"},
 	},
 	CapCommentReactions: {
 		FlavorCloud: {Level: SupportUnsupported,
