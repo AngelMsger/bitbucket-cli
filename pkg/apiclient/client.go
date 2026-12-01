@@ -243,20 +243,17 @@ func (c *apiClient) getResponseHeader(ctx context.Context, path, header string, 
 	return resp.Header.Get(header), nil
 }
 
-// getDiffBody performs a GET against a diff endpoint and returns the response
-// body together with its Content-Type. Bitbucket serves the PR diff as either
-// unified-diff text or a JSON hunk model depending on the deployment, and some
-// Data Center instances ignore the Accept header entirely — so the caller must
-// inspect the actual content type rather than trust a requested format. We
-// advertise a preference for text but explicitly accept JSON so a JSON-only
-// server still returns 200 instead of 406.
-func (c *apiClient) getDiffBody(ctx context.Context, path string, query url.Values) (body, contentType string, err error) {
+const acceptDiffText = "text/plain, application/json"
+
+// getDiffBody returns the actual content type because some deployments ignore
+// the requested representation.
+func (c *apiClient) getDiffBody(ctx context.Context, path string, query url.Values, accept string) (body, contentType string, err error) {
 	endpoint := c.absEndpoint(path, query)
 	req, rerr := http.NewRequest(http.MethodGet, endpoint, nil)
 	if rerr != nil {
 		return "", "", cerrors.Wrap(rerr, cerrors.CategoryUsage, "BAD_REQUEST", "failed to build request")
 	}
-	req.Header.Set("Accept", "text/plain, application/json")
+	req.Header.Set("Accept", accept)
 	resp, derr := c.http.Do(ctx, req)
 	if derr != nil {
 		return "", "", cerrors.Wrap(derr, cerrors.CategoryNetwork, "NETWORK",
@@ -266,7 +263,10 @@ func (c *apiClient) getDiffBody(ctx context.Context, path string, query url.Valu
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", "", c.httpError(resp)
 	}
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", "", cerrors.Wrap(err, cerrors.CategoryNetwork, "NETWORK", "could not read the complete diff response")
+	}
 	return string(raw), resp.Header.Get("Content-Type"), nil
 }
 

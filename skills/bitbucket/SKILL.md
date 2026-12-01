@@ -126,7 +126,7 @@ bitbucket-cli pr unapprove <ref>             # withdraw an approval
 bitbucket-cli pr request-changes <ref>       # request-changes / needs-work vote (--withdraw)
 bitbucket-cli pr decline <ref>...            # close without merging (needs --yes)
 bitbucket-cli pr merge <ref>                 # merge (DC repository strategy by default, needs --yes)
-bitbucket-cli comment list --pr <ref>        # PR comments (--unresolved, --tasks, --ai, --actor, --has-human-reply)
+bitbucket-cli comment list --pr <ref>        # PR comments (--unresolved, --tasks, --ai, --actor, --all --has-human-reply)
 bitbucket-cli comment add --pr <ref>         # comment (--inline <path>:<line>, --reply-to <id>, --content-file)
 bitbucket-cli comment update <comment-id>    # edit a comment (--pr <ref>, --content or --content-file)
 bitbucket-cli comment resolve <comment-id>   # resolve a thread (--unresolve reopens; --pr <ref>)

@@ -22,8 +22,9 @@ func newPRFilesCmd(s *appState) *cobra.Command {
 		Use:   "files <workspace>/<repo>/<id>",
 		Short: "List changed files in a PR (diffstat: path / status / added / removed)",
 		Long: "List changed files in a pull request (diffstat metadata without patch bytes).\n" +
-			"Supports full pagination via --limit, --cursor, and --all across both Cloud\n" +
-			"and Data Center (including large PRs exceeding 1,000 changed files on DC).",
+			"Use --cursor or --all to follow a server continuation. Data Center requests\n" +
+			"up to 1,000 files by default and can cap the list at one page even with --all.\n" +
+			"A warning on stderr identifies unverifiable coverage.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ref, id, err := resolvePRRef(args[0], apiclient.RepoRef{})
@@ -54,6 +55,7 @@ func newPRFilesCmd(s *appState) *cobra.Command {
 		},
 	}
 	addListFlags(cmd, &limit, &all, &cursor)
+	cmd.Flags().Lookup("limit").Usage = "page size (default: Cloud server setting or 1,000 on Data Center)"
 	return cmd
 }
 
@@ -98,7 +100,7 @@ func newPRThreadsCmd(s *appState) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			me, targetActor, err := resolveCommentIdentityAndActor(ctx, client, actor)
+			me, targetActor, err := resolveCommentIdentityAndActor(ctx, client, actor, hasHumanReply && commentID == 0)
 			if err != nil {
 				return err
 			}
@@ -174,29 +176,28 @@ func newPRThreadsCmd(s *appState) *cobra.Command {
 	return cmd
 }
 
-// resolveCommentIdentityAndActor resolves the authenticated caller (best-effort
-// for `is_self` unless `--actor me` is requested) and an optional `--actor`
-// filter selector in at most one CurrentUser call.
-func resolveCommentIdentityAndActor(ctx context.Context, client apiclient.Client, actor string) (me *apiclient.User, targetActor *apiclient.User, err error) {
+// Caller identity is optional for display and required by filters that compare it.
+func resolveCommentIdentityAndActor(ctx context.Context, client apiclient.Client, actor string, requireSelf bool) (me *apiclient.User, targetActor *apiclient.User, err error) {
 	actor = strings.TrimSpace(actor)
-	cur, curErr := client.CurrentUser(ctx)
-	if curErr == nil && cur != nil {
-		me = cur
+	me, err = client.CurrentUser(ctx)
+	if err == nil && (me == nil || !me.HasIdentity() || (me.Type == "dc" && strings.EqualFold(me.Name, "anonymous"))) {
+		err = cerrors.New(cerrors.CategoryAuth, "AUTH_IDENTITY_UNAVAILABLE", "Bitbucket did not identify the authenticated user").
+			WithNextSteps("bitbucket-cli whoami")
+	}
+	if err != nil {
+		if requireSelf || strings.EqualFold(actor, "me") {
+			return nil, nil, err
+		}
+		me = nil
 	}
 	if actor == "" {
 		return me, nil, nil
 	}
 	if strings.EqualFold(actor, "me") {
-		if curErr != nil {
-			return nil, nil, curErr
-		}
 		return me, me, nil
 	}
-	u, err := client.GetUser(ctx, actor)
-	if err != nil {
-		return me, nil, err
-	}
-	return me, u, nil
+	targetActor, err = client.GetUser(ctx, actor)
+	return me, targetActor, err
 }
 
 // isNonSelfHumanReply reports whether c is a reply (ParentID != 0) written by a
@@ -209,10 +210,7 @@ func isNonSelfHumanReply(c apiclient.Comment) bool {
 	if c.IsAIAttributed || c.AuthorKind == apiclient.AuthorKindBot {
 		return false
 	}
-	if c.IsSelf != nil && *c.IsSelf {
-		return false
-	}
-	return true
+	return c.IsSelf != nil && !*c.IsSelf
 }
 
 func threadMatchesFilters(t apiclient.Thread, unresolved, aiOnly, hasHumanReply bool, actor *apiclient.User) bool {
@@ -224,7 +222,7 @@ func threadMatchesFilters(t apiclient.Thread, unresolved, aiOnly, hasHumanReply 
 		if c.IsAIAttributed {
 			hasAI = true
 		}
-		if actor != nil && sameActivityUser(*actor, c.Author) {
+		if actor != nil && apiclient.SameUser(*actor, c.Author) {
 			hasActor = true
 		}
 		if isNonSelfHumanReply(c) {
@@ -298,7 +296,7 @@ func filterComments(items []apiclient.Comment, unresolved, tasks, aiOnly, hasHum
 		if aiOnly && !c.IsAIAttributed {
 			continue
 		}
-		if actor != nil && !sameActivityUser(*actor, c.Author) {
+		if actor != nil && !apiclient.SameUser(*actor, c.Author) {
 			continue
 		}
 		if hasHumanReply {

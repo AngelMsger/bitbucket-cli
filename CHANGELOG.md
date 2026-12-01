@@ -9,15 +9,16 @@
   nested reply tree for non-self replies or edits after `voted_at`, updating
   `updated_after_my_vote` accordingly), and `my_comment_count` (caller's
   comment count on the PR).
-- `pr files` supports full pagination (`--limit`, `--cursor`, `--all`) across
-  both Cloud and Data Center (`nextPageStart` when `isLastPage` is false),
-  eliminating silent truncation past 1,000 changed files on Data Center.
+- `pr files` adds `--limit`, `--cursor`, and `--all` for server-provided
+  continuations. Data Center can cap the file inventory and ignore `start`.
+  The CLI reports uncertain coverage and directs reviewers to the pinned Git diff.
 - `pr diff` (including `--commentable`) and `pr get --scope diff` emit a
   structured stderr `_notice` (`{"_notice":{"truncated":true,"truncated_files":[...],...}}`)
   whenever Data Center truncates a JSON diff at response, file, hunk, segment,
   or line level, keeping stdout clean.
 - `pr threads` and `comment list` add `--ai`, `--actor <user|me>`, and
-  `--has-human-reply` filters. Comment records expose `parent_id`, official
+  `--has-human-reply` filters. The human-reply filter requires a known caller.
+  On `comment list`, it requires `--all` from the first page. Comment records expose `parent_id`, official
   permalink `url` (Cloud and Data Center, including personal `~user` repos),
   `version` (preserving `0`), `edited`, and stable `task` and `resolved`
   booleans.
@@ -33,11 +34,12 @@
   writes on mismatch), `--verdict withdraw-request-changes` (enforcing the
   confirmed Data Center `NEEDS_WORK` guard in preview and execution) and
   `--verdict unapprove`, plus `resolve_comments` in `--input` for unified
-  two-phase submission.
+  two-phase submission. On Data Center, a resolution uses the comment version
+  read during preflight. An intervening edit stops the resolution and vote.
 - `pr commits` adds `--stat` to attach per-commit `files_changed`, `added`,
   `removed`, `truncated`, and file summaries across both Cloud (`/diffstat`)
-  and Data Center (`/commits/{hash}/diff`, reconciling full file inventory via
-  `/commits/{hash}/changes` when truncated).
+  and Data Center. A truncated DC result carries partial counts. A failed
+  read while reconciling the file inventory is reported as an error.
 
 ### Changed
 

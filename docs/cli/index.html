@@ -407,7 +407,7 @@ or a single &#39;-&#39; to read newline-separated IDs from stdin. --yes (or
         <tr><td><code>--ai</code></td><td><code>false</code></td><td>only comments with AI attribution (is_ai_attributed)</td></tr>
         <tr><td><code>--all</code></td><td><code>false</code></td><td>fetch every page of results</td></tr>
         <tr><td><code>--cursor</code></td><td></td><td>start from this pagination cursor (the &#39;next&#39; of a prior page)</td></tr>
-        <tr><td><code>--has-human-reply</code></td><td><code>false</code></td><td>only comments in threads that contain a non-self human reply</td></tr>
+        <tr><td><code>--has-human-reply</code></td><td><code>false</code></td><td>only comments in threads containing a non-self human reply (requires --all from the first page)</td></tr>
         <tr><td><code>--limit</code></td><td><code>0</code></td><td>page size (default from config)</td></tr>
         <tr><td><code>--pr</code></td><td></td><td>&lt;workspace&gt;/&lt;repo&gt;/&lt;id&gt; or PR URL</td></tr>
         <tr><td><code>--tasks</code></td><td><code>false</code></td><td>only comments that are actionable tasks</td></tr>
@@ -932,15 +932,16 @@ stderr after stdout so callers never mistake partial output for full coverage.</
       <p class="short">List changed files in a PR (diffstat: path / status / added / removed)</p>
       <pre>bitbucket-cli pr files &lt;workspace&gt;/&lt;repo&gt;/&lt;id&gt; [flags]</pre>
       <p class="long">List changed files in a pull request (diffstat metadata without patch bytes).
-Supports full pagination via --limit, --cursor, and --all across both Cloud
-and Data Center (including large PRs exceeding 1,000 changed files on DC).</p>
+Use --cursor or --all to follow a server continuation. Data Center requests
+up to 1,000 files by default and can cap the list at one page even with --all.
+A warning on stderr identifies unverifiable coverage.</p>
       <h3>Options</h3>
       <table>
         <thead><tr><th>Flag</th><th>Default</th><th>Description</th></tr></thead>
         <tbody>
         <tr><td><code>--all</code></td><td><code>false</code></td><td>fetch every page of results</td></tr>
         <tr><td><code>--cursor</code></td><td></td><td>start from this pagination cursor (the &#39;next&#39; of a prior page)</td></tr>
-        <tr><td><code>--limit</code></td><td><code>0</code></td><td>page size (default from config)</td></tr>
+        <tr><td><code>--limit</code></td><td><code>0</code></td><td>page size (default: Cloud server setting or 1,000 on Data Center)</td></tr>
         </tbody>
       </table>
 

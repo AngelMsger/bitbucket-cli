@@ -27,8 +27,9 @@ or diffs:
 - **`my_threads_replied_after_vote`**: traverses the complete nested reply tree
   for non-self additions or edits after `voted_at` in threads you started or
   joined.
-- **`my_comment_count`**: confirms whether an active `needs_work` vote already
-  has public rationale comments without pulling threads first.
+- **`my_comment_count`** counts comments by the authenticated account. Zero
+  rules out an existing comment from that account. With a positive count,
+  inspect the relevant thread before attributing a rationale to its vote.
 - **`pr.comment_count`**: explicit `0` means confirmed zero comments (safe to
   skip thread reads); omitted means unknown (do not skip).
 
@@ -55,11 +56,12 @@ and their settled discussions before repeating earlier design tradeoffs:
 
 ```sh
 bitbucket-cli pr list --repo <ws>/<repo> --author <user> \
-  --state MERGED --updated-since 7d
+  --state MERGED --updated-since 7d --all
 ```
 
-On Data Center, `--updated-since` uses newest-first ordering and stops early
-once older PRs are reached, avoiding a full-repository `--all` scan.
+On Data Center, the time bound stops the scan once older PRs are reached.
+Omit `--all` for a single page and follow `next` even when a filtered page
+is empty. Use a fixed timestamp to keep the same window between invocations.
 
 ## Delegate when it pays
 

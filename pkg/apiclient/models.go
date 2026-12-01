@@ -574,7 +574,7 @@ type FileContent struct {
 type Diffstat struct {
 	Path         string `json:"path"`
 	OldPath      string `json:"old_path,omitempty"`
-	Status       string `json:"status"` // "added" | "modified" | "removed" | "renamed" | "copied"
+	Status       string `json:"status"` // "added" | "modified" | "removed" | "renamed" | "copied" | "unknown"
 	LinesAdded   int    `json:"added"`
 	LinesRemoved int    `json:"removed"`
 	Binary       bool   `json:"binary,omitempty"`
@@ -587,6 +587,16 @@ type PRDiffResult struct {
 	Text           string   `json:"text"`
 	Truncated      bool     `json:"truncated"`
 	TruncatedFiles []string `json:"truncated_files,omitempty"`
+	fileDiffs      []FileDiff
+}
+
+// FileDiffs returns the parsed diff for anchor and range inspection. Text-only
+// responses are parsed on demand so printing a large patch does no extra work.
+func (r *PRDiffResult) FileDiffs() []FileDiff {
+	if r.fileDiffs != nil {
+		return r.fileDiffs
+	}
+	return parseUnifiedToFiles(r.Text)
 }
 
 // Thread is an inline review thread, grouped by file (and anchor).

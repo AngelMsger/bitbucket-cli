@@ -820,11 +820,7 @@ func inlineFromDCAnchor(a *dcCommentAnchor) *InlineAnchor {
 // so the thread reply-chain reconstruction can locate it. rootAnchor carries the
 // activity-level commentAnchor, which DC hoists out of the comment and which
 // applies only to the thread root (replies are never independently anchored).
-func flattenDCComment(prID, parentID int, rootAnchor *dcCommentAnchor, c dcComment, out *[]Comment) {
-	flattenDCCommentWithURL("", RepoRef{}, prID, parentID, rootAnchor, c, out)
-}
-
-func flattenDCCommentWithURL(baseURL string, repo RepoRef, prID, parentID int, rootAnchor *dcCommentAnchor, c dcComment, out *[]Comment) {
+func flattenDCComment(baseURL string, repo RepoRef, prID, parentID int, rootAnchor *dcCommentAnchor, c dcComment, out *[]Comment) {
 	cm := mapDCCommentWithURL(baseURL, repo, prID, c)
 	if parentID != 0 {
 		cm.ParentID = parentID
@@ -834,7 +830,7 @@ func flattenDCCommentWithURL(baseURL string, repo RepoRef, prID, parentID int, r
 	}
 	*out = append(*out, cm)
 	for _, child := range c.Comments {
-		flattenDCCommentWithURL(baseURL, repo, prID, c.ID, nil, child, out)
+		flattenDCComment(baseURL, repo, prID, c.ID, nil, child, out)
 	}
 }
 
@@ -853,6 +849,35 @@ type dcActivity struct {
 type dcActivityList struct {
 	Values []dcActivity `json:"values"`
 	dcPage
+}
+
+func mapDCActivity(baseURL string, prRef *ActivityPullRequestRef, a dcActivity) Activity {
+	entry := Activity{
+		Kind:        strings.ToLower(a.Action),
+		Actor:       mapDCUser(a.User),
+		When:        epochToISO(a.CreatedDate),
+		PullRequest: prRef,
+	}
+	if a.Comment != nil {
+		cm := mapDCCommentWithURL(baseURL, prRef.Repository, prRef.ID, *a.Comment)
+		// DC hoists an inline comment's anchor onto the activity.
+		if cm.Inline == nil {
+			cm.Inline = inlineFromDCAnchor(a.CommentAnchor)
+		}
+		entry.Kind = "comment"
+		entry.Comment = &cm
+		entry.System = isDCSystemComment(a.CommentAction, a.Comment.Text)
+	}
+	switch strings.ToUpper(a.Action) {
+	case "APPROVED":
+		entry.Kind = "approval"
+		entry.Approved = true
+	case "MERGED":
+		entry.Kind = "merge"
+	case "DECLINED":
+		entry.Kind = "decline"
+	}
+	return entry
 }
 
 func isDCSystemComment(action, text string) bool {

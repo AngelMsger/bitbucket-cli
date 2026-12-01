@@ -18,8 +18,7 @@ Author-side feedback: [Responding to review comments](responding-to-review-comme
 2. **Read context cheaply.** `pr get <ref> --scope full` (description,
    `source`/`destination` branches, commits, repositories, reviewers);
    `pr status <ref>` (merge check, CI, `my_review`; accepts batch refs or `-`);
-   `pr files <ref> --all` to budget paths and churn (watch `has_more` if
-   unpaged); `pr commits <ref> --all --stat` on large PRs for thematic commits
+   `pr files <ref> --all` for paths and churn (check stderr for coverage warnings); `pr commits <ref> --all --stat` on large PRs for thematic commits
    and mechanical churn; `pr diff <ref>` (or `--path`; watch stderr
    `_notice.truncated`); `pr threads <ref>` for full discussion including
    resolved threads (`--comment <id>`, `--ai --has-human-reply`, batch refs).

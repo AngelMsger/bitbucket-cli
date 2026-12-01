@@ -52,7 +52,7 @@ func (c *apiClient) ListPRComments(ctx context.Context, opt ListPRCommentsOpts) 
 		// "comments" array, so a plain map would silently drop every reply. The
 		// inline anchor is hoisted to the activity (a.CommentAnchor), not the
 		// comment, so it is threaded in here and applied to the root.
-		flattenDCCommentWithURL(c.baseURL, opt.Repo, opt.PRID, 0, a.CommentAnchor, *a.Comment, &res.Items)
+		flattenDCComment(c.baseURL, opt.Repo, opt.PRID, 0, a.CommentAnchor, *a.Comment, &res.Items)
 	}
 	return res, nil
 }
@@ -194,28 +194,33 @@ func (c *apiClient) buildUpdatePRComment(ctx context.Context, req UpdatePRCommen
 // result; Data Center PUTs the comment's state (RESOLVED / OPEN), which is the
 // same transition that completes or reopens a task (severity == BLOCKER).
 func (c *apiClient) ResolvePRComment(ctx context.Context, req ResolvePRCommentReq) (*Comment, error) {
-	method, path, payload, err := c.buildResolvePRComment(ctx, req)
+	plan, err := c.DescribeWrite(ctx, req)
 	if err != nil {
 		return nil, err
 	}
+	return c.executeCommentResolution(ctx, req.Repo, req.PRID, req.ID, plan)
+}
+
+func (c *apiClient) executeCommentResolution(ctx context.Context, repo RepoRef, prID, commentID int, plan WriteRequestPlan) (*Comment, error) {
+	target := commentWriteTarget(repo, prID, commentID)
 	if c.flavor == FlavorCloud {
 		// The resolve endpoint returns a resolution object (or 204 on reopen),
 		// not the comment, so re-read it for a consistent Comment result.
-		if derr := c.doWriteJSON(ctx, method, path, nil, payload, nil, commentWriteTarget(req.Repo, req.PRID, req.ID)); derr != nil {
+		if derr := c.doWriteJSON(ctx, plan.Method, plan.URL, nil, plan.Payload, nil, target); derr != nil {
 			return nil, derr
 		}
-		cm, err := c.getPRComment(ctx, req.Repo, req.PRID, req.ID)
+		cm, err := c.getPRComment(ctx, repo, prID, commentID)
 		if err != nil {
 			return nil, cerrors.WriteSucceeded(err, cerrors.CodeWriteSucceededReadFailed,
-				"reading the comment back failed", commentWriteTarget(req.Repo, req.PRID, req.ID))
+				"reading the comment back failed", target)
 		}
 		return cm, nil
 	}
 	var raw dcComment
-	if derr := c.doWriteJSON(ctx, method, path, nil, payload, &raw, commentWriteTarget(req.Repo, req.PRID, req.ID)); derr != nil {
+	if derr := c.doWriteJSON(ctx, plan.Method, plan.URL, nil, plan.Payload, &raw, target); derr != nil {
 		return nil, derr
 	}
-	cm := mapDCCommentWithURL(c.baseURL, req.Repo, req.PRID, raw)
+	cm := mapDCCommentWithURL(c.baseURL, repo, prID, raw)
 	return &cm, nil
 }
 

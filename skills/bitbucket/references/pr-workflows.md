@@ -19,10 +19,9 @@ When the user pastes a PR URL or names `<workspace>/<repo>/<id>`:
    runs.
 2. **Diffstat (per-file metadata) next** — `bitbucket-cli pr files <ref>`
    returns one row per changed file with `path / status / added / removed`,
-   sorted by churn, with full pagination (`--limit`, `--cursor`, `--all`) across
-   both Cloud and Data Center (never silently stopping at 1,000 files on DC).
-   **Diffstat-first** is the right default for large PRs — don't pull the whole
-   patch until you know which files matter.
+   sorted by churn. Follow server cursors with `--cursor` or `--all`. Data
+   Center can cap the list without a continuation. If the CLI warns that
+   coverage is uncertain, use the pinned Git diff to enumerate changed paths.
 3. **Per-file diff & truncation notices** — `bitbucket-cli pr diff <ref> --path <path>`
    returns one file's unified patch. The full `pr diff <ref>` (no `--path`) is
    available when you want the whole patch. When Data Center truncates a JSON
@@ -102,10 +101,9 @@ example, refs retained by the scheduled agent while they were in its inbox) to
 <user>` can filter timelines for another user after the PR refs are known, but
 it does not widen the candidate set. For each known repository, `pr list --repo
 <project>/<repo> --author <user> --updated-since 7d` (or `--reviewer <user>`)
-provides a bounded newest-first Data Center scan that stops early once older
-PRs are reached; `--all` remains available when a full-repository scan is truly
-needed, and one of `--updated-since` or `--all` is mandatory on Data Center
-because the server has no native user predicate. Cloud resolves the selector
+returns one filtered page on Data Center. Follow its cursor, including after
+an empty page, or add `--all` to collect the time window. An unbounded user
+filter requires `--all` because Data Center has no native user predicate. Cloud resolves the selector
 and filters natively. Narrow `--state` whenever possible. Data Center's
 dashboard endpoint still has no arbitrary-user selector, and a complete
 substitute would require an unbounded scan across accessible projects and

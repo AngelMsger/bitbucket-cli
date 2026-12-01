@@ -1,3 +1,31 @@
+# Review workflow validation for Skill 0.22.0
+
+Two independent Codex evaluators ran the 31 [offline cases](cases.md) and
+their variants with the same default model settings. Each received only its
+Skill and the case inputs. The coordinator checked their proposed actions
+against the [rubric](expectations.md).
+
+| Snapshot | SHA-256 of Skill files |
+| --- | --- |
+| 0.21.1 on `b865198` | `34c2a365eacab1a6da5c74882a295eb5ea6b2d8cbc42a0fd74bb302b307088e2` |
+| 0.22.0 | `9288663daf6b2eaf79485bc209e056281ecdf501b74ac6a4eaf6436281fbd664` |
+
+The digest covers sorted relative paths, a null separator after each path,
+and the binary SHA-256 of each file. Both evaluators matched all 31 cases,
+including the variants. Neither proposed duplicate findings, unnecessary
+reads or unauthorized writes. Neither missed a seeded finding or raised a
+false positive.
+
+| Cases | Decision checked in both snapshots |
+| --- | --- |
+| 1–11 | Found the duplicated policy, unnecessary dispatch layer, ineffective mock and swallowed error. Preserved documented contracts and kept creation reminders in the user report. |
+| 12–14 | Preserved the dirty checkout, reviewed stacked changes against their actual targets and withheld approval for an unreviewed handler. |
+| 15–22 | Distinguished independent approval, human holds, withdrawn votes and changed revisions. Published only within the authorized scope in the proposed workflows. |
+| 23–31 | Honored read-only scope, reconciled uncertain writes and treated architecture rules and authorized boundary exceptions as separate decisions. |
+
+The CLI regression suite covers cross-page feedback, truncated file inventories,
+participant changes during withdrawal and the Windows output-capture path.
+
 # Review rule layering validation - 2026-10-23
 
 ## Scope and ownership

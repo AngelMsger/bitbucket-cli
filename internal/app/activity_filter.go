@@ -166,7 +166,7 @@ func filterActivities(items []apiclient.Activity, window activityWindow, actor *
 				continue
 			}
 		}
-		if actor != nil && !sameActivityUser(*actor, item.Actor) {
+		if actor != nil && !apiclient.SameUser(*actor, item.Actor) {
 			continue
 		}
 		if window.set {
@@ -197,27 +197,6 @@ func canonicalActivityKind(item apiclient.Activity) string {
 		}
 	}
 	return kind
-}
-
-func sameActivityUser(left, right apiclient.User) bool {
-	leftIDs := activityUserIDs(left)
-	for id := range activityUserIDs(right) {
-		if _, ok := leftIDs[id]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func activityUserIDs(user apiclient.User) map[string]struct{} {
-	out := make(map[string]struct{})
-	for _, value := range []string{user.AccountID, user.UUID, user.Name, user.Slug} {
-		value = strings.ToLower(strings.Trim(strings.TrimSpace(value), "{}"))
-		if value != "" {
-			out[value] = struct{}{}
-		}
-	}
-	return out
 }
 
 func sortActivitiesNewestFirst(items []apiclient.Activity) {

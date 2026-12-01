@@ -61,7 +61,7 @@ the site root):
 | List repositories | `GET /2.0/repositories/{ws}` | `GET /rest/api/1.0/projects/{key}/repos` |
 | Fork repository | `POST /2.0/repositories/{ws}/{repo}/forks`; body must include target `workspace.slug`, and same-workspace forks also need a new `name` | `POST /rest/api/1.0/projects/{key}/repos/{repo}`; optional `project.key` / `name`, with an omitted project defaulting to the caller's personal project |
 | List workspaces | `GET /2.0/workspaces` | `GET /rest/api/1.0/projects` |
-| List PRs | `GET /2.0/repositories/{ws}/{repo}/pullrequests?state=&q=`; author/reviewer selectors resolve to UUID predicates | `GET /rest/api/1.0/projects/{key}/repos/{repo}/pull-requests?state=`; author/reviewer filtering requires explicit `--all` and is applied after the repository scan |
+| List PRs | `GET /2.0/repositories/{ws}/{repo}/pullrequests?state=&q=`; author/reviewer selectors resolve to UUID predicates | `GET /rest/api/1.0/projects/{key}/repos/{repo}/pull-requests?state=`; author/reviewer filtering applies to each page with `--updated-since`, or to the full scan with `--all` |
 | Get PR | `GET .../pullrequests/{id}` | `GET .../pull-requests/{id}` |
 | Update PR metadata | `PUT .../pullrequests/{id}` accepts partial metadata; omit `reviewers` to preserve them | `PUT .../pull-requests/{id}` requires the current `version` and treats `reviewers` as a complete replacement set; the client fetches and round-trips both |
 | Request changes | `POST` / `DELETE .../pullrequests/{id}/request-changes` | `PUT .../pull-requests/{id}/participants/{userSlug}` with `NEEDS_WORK`; withdrawal reads the caller's current vote and only sets `UNAPPROVED` for a confirmed Needs Work state, otherwise returning `PR_NO_CHANGE_REQUEST`. Preview and execution share the guard and identity lookup |
@@ -388,16 +388,18 @@ personal `/users/{slug}` repos when absent), `version *int` (preserving `0`),
 `edited`, and always-emitted `task` and `resolved` booleans alongside
 `is_self`, `is_ai_attributed`, and `author_kind`. Both `pr threads` and
 `comment list` filter via `--ai`, `--actor <user|me>`, and `--has-human-reply`.
+The human-reply filter requires a resolved caller identity. On `comment list`,
+it requires `--all` starting at the first page to recover cross-page ancestry.
 
 ### 6.5 Large PRs, bounded scans, review closure, and config-free meta commands
 
-- **`pr files` pagination & `pr diff` truncation:** `ListPRFilesPage` exposes
-  full pagination (`--limit`, `--cursor`, `--all`) across Cloud (`next`) and
-  Data Center (`nextPageStart` when `isLastPage` is false, default page size
-  1,000). `GetPRDiffDetail` inspects Data Center JSON diffs at response, file,
-  hunk, segment, and line levels; when truncated, `pr diff` and `pr get --scope
-  diff` emit a structured `_notice` with `truncated: true` and
-  `truncated_files` on stderr after stdout.
+- **`pr files` pagination & `pr diff` truncation:** `ListPRFilesPage` follows
+  server-provided cursors. The Data Center PR changes endpoint can return a
+  single capped page and ignore `start`. A coverage warning directs callers
+  to the pinned Git diff when completeness is uncertain. `GetPRDiffDetail`
+  preserves response, file, hunk, segment and line truncation flags. Both
+  `pr diff` (including `--commentable`) and `pr get --scope diff` emit
+  `_notice.truncated` on stderr, even if the server omitted every file.
 - **`--updated-since` bounded early-stop:** `pr list` and `pr inbox` accept
   `--updated-since <duration|timestamp>`. On Data Center, `order=NEWEST` allows
   stopping pagination immediately once `updatedDate < since` (except when
@@ -410,11 +412,15 @@ personal `/users/{slug}` repos when absent), `version *int` (preserving `0`),
   `destination.commit` (`PR_TARGET_MOVED`) in Phase 1 and before voting in
   Phase 2, supports `withdraw-request-changes` (enforcing the confirmed Data
   Center `NEEDS_WORK` guard in preview and execution), `unapprove`, and
-  `resolve_comments` in `--input`. `comment update --content-file` reads exact
+  `resolve_comments` in `--input`. Data Center resolution requests retain the
+  preflight version so a concurrent comment edit causes a conflict. The partial
+  result identifies earlier successful writes. `comment update --content-file` reads exact
   bytes without escape decoding.
 - **`pr commits --stat`:** `GetCommitStat` aggregates Cloud `/diffstat/{hash}`
-  and Data Center `/commits/{hash}/diff` (reconciling full file inventory via
-  paginated `/commits/{hash}/changes` when truncated).
+  and Data Center commit diff metadata. With a truncated DC diff, the client
+  reconciles the inventory against `/commits/{hash}/changes`. That endpoint
+  has its own server cap, so truncated counts are lower bounds. A failed
+  reconciliation read returns an error.
 - **Config-free meta commands:** `root.go::skipConfigLoad` bypasses site
   configuration loading for `skill`, `version`, `completion`, and `help` so
   embedded Skill inspection works in unconfigured or restricted environments.

@@ -162,7 +162,7 @@ written to the config file.
 | `pr list` / `pr get` | list pull requests; filter a repository by author/reviewer (`--updated-since` early-stops on DC without `--all`); show details (`--scope summary/full/commits/activity`) |
 | `pr inbox` | cross-repo "PRs involving me" (`--role`, `--state`, `--my-vote`, `--updated-since`); DC also supports `--closed-since 48h` to avoid scanning old closed PRs |
 | `pr status` | aggregated merge readiness: mergeable, conflicts, reviewers, CI builds, and `my_review` (incl. `last_reviewed_commit`, nested reply detection, `my_comment_count`) |
-| `pr files` | per-file diffstat (`path`/`status`/`added`/`removed`) with full `--limit`/`--cursor`/`--all` pagination |
+| `pr files` | per-file diffstat (`path`/`status`/`added`/`removed`) with server cursors and coverage warnings for capped Data Center inventories |
 | `pr diff` | unified diff (`--path`, `--line-numbers`, `--commentable`); emits stderr `_notice` when Data Center truncates a diff |
 | `pr threads` | PR comments regrouped into inline threads (`--unresolved`, `--comment`, `--ai`, `--actor`, `--has-human-reply`) |
 | `pr commits` / `pr activity` | commits in the PR (`--stat` for per-commit churn); activity timeline, including multi-PR/stdin queries filtered by actor, kind and time; excludes system comments unless `--include-system` |
@@ -174,7 +174,7 @@ written to the config file.
 | `repo list` / `get` / `clone-url` / `create` / `fork` / `delete` | manage repositories; `fork` supports `--into`, `--name`, and `--dry-run` |
 | `branch list` / `get` / `create` / `delete` | manage branches in a repository |
 | `commit get` / `list` / `compare` | query commits; walk history; compare two refs |
-| `comment list` / `add` / `update` / `resolve` / `react` / `delete` | PR comments (`--inline path:line`, `--content-file`, `--ai`/`--actor`/`--has-human-reply`, `react --emoji thumbsup`) |
+| `comment list` / `add` / `update` / `resolve` / `react` / `delete` | PR comments (`--inline path:line`, `--content-file`, `--ai`/`--actor`, `--all --has-human-reply`, `react --emoji thumbsup`) |
 | `whoami` | print the user the credentials authenticate as |
 | `skill install` / `status` / `path` / `show` / `uninstall` | deploy, inspect, or remove the embedded companion Skill without requiring site configuration |
 | `config get-contexts` / `use-context` / `delete-context` | manage multiple named servers |

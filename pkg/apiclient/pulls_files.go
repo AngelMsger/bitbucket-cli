@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
@@ -20,8 +21,9 @@ func (c *apiClient) ListPRFiles(ctx context.Context, repo RepoRef, id int) (List
 }
 
 // ListPRFilesPage returns one page of per-file diffstat entries for a PR,
-// exposing server continuation cursors on both Bitbucket Cloud (`next`) and
-// Bitbucket Data Center (`nextPageStart` when `isLastPage` is false).
+// following Cloud's next URL or a server-supplied DC continuation. Data
+// Center's /changes may cap a single page without reporting truncation. The
+// warning sink reports this coverage limit even when isLastPage is true.
 func (c *apiClient) ListPRFilesPage(ctx context.Context, opt ListPRFilesOpts) (ListResult[Diffstat], error) {
 	if err := checkRepoRef(opt.Repo); err != nil {
 		return ListResult[Diffstat]{}, err
@@ -37,48 +39,18 @@ func (c *apiClient) ListPRFilesPage(ctx context.Context, opt ListPRFilesOpts) (L
 		} else if opt.Limit > 0 {
 			q = c.queryWithLimit(opt.Cursor, c.limitOf(opt.ListOpts))
 		}
-		var raw struct {
-			Values []struct {
-				Status       string `json:"status"`
-				LinesAdded   int    `json:"lines_added"`
-				LinesRemoved int    `json:"lines_removed"`
-				Old          *struct {
-					Path string `json:"path"`
-				} `json:"old"`
-				New *struct {
-					Path string `json:"path"`
-				} `json:"new"`
-			} `json:"values"`
-			Next string `json:"next"`
-		}
-		if err := c.getJSON(ctx, path, q, &raw); err != nil {
-			return ListResult[Diffstat]{}, err
-		}
-		res := ListResult[Diffstat]{Next: cloudNextCursor(raw.Next)}
-		for _, v := range raw.Values {
-			d := Diffstat{
-				Status:       normalizeDiffstatStatus(v.Status),
-				LinesAdded:   v.LinesAdded,
-				LinesRemoved: v.LinesRemoved,
-			}
-			if v.New != nil {
-				d.Path = v.New.Path
-			}
-			if v.Old != nil {
-				d.OldPath = v.Old.Path
-			}
-			if d.Path == "" && d.OldPath != "" {
-				d.Path = d.OldPath
-			}
-			res.Items = append(res.Items, d)
-		}
-		SortDiffstat(res.Items)
-		return res, nil
+		return c.cloudDiffstatPage(ctx, path, q)
 	}
-	// Data Center: /changes returns paginated change records (no line counts;
-	// callers wanting line counts must fall back to /diff for the full patch).
-	// Default page size stays 1000 for single-page coverage of typical PRs while
-	// exposing nextPageStart whenever isLastPage is false.
+	start := 0
+	if opt.Cursor != "" {
+		offset, err := strconv.Atoi(opt.Cursor)
+		if err != nil || offset < 0 {
+			return ListResult[Diffstat]{}, cerrors.New(cerrors.CategoryUsage, "BAD_CURSOR",
+				"the Data Center file-list cursor must be a nonnegative offset").
+				WithHint("Use the next cursor from the previous pr files result.")
+		}
+		start = offset
+	}
 	limit := 1000
 	if opt.Limit > 0 {
 		limit = opt.Limit
@@ -87,37 +59,94 @@ func (c *apiClient) ListPRFilesPage(ctx context.Context, opt ListPRFilesOpts) (L
 		}
 	}
 	q := c.queryWithLimit(opt.Cursor, limit)
-	var raw struct {
-		Values []struct {
-			Path struct {
-				ToString string `json:"toString"`
-			} `json:"path"`
-			SrcPath *struct {
-				ToString string `json:"toString"`
-			} `json:"srcPath"`
-			Type       string `json:"type"` // ADD | MODIFY | DELETE | RENAME | COPY
-			NodeType   string `json:"nodeType"`
-			Executable bool   `json:"executable"`
-			ContentID  string `json:"contentId"`
-		} `json:"values"`
-		dcPage
-	}
+	var raw dcChangePage
 	if err := c.getJSON(ctx, c.prChangesPath(opt.Repo, opt.PRID), q, &raw); err != nil {
 		return ListResult[Diffstat]{}, err
 	}
-	res := ListResult[Diffstat]{Next: nextOffsetToken(raw.dcPage)}
+	ref := normalizedPRRef(opt.Repo, opt.PRID)
+	gitHint := "Fetch the PR with bitbucket-cli pr fetch " + ref + " --exec and compare its pinned base and source with git diff --name-status <base>...<source>."
+	if raw.Start != start {
+		return ListResult[Diffstat]{}, cerrors.Newf(cerrors.CategoryUsage, "PR_FILES_CURSOR_UNAVAILABLE",
+			"Data Center returned offset %d for requested file-list offset %d", raw.Start, start).
+			WithNextSteps(gitHint)
+	}
+	res := ListResult[Diffstat]{}
+	if !raw.IsLastPage && raw.NextPageStart > start {
+		res.Next = nextOffsetToken(raw.dcPage)
+	} else if !raw.IsLastPage || (start == 0 && len(raw.Values) > 0) {
+		// DC can return a capped first page with isLastPage=true, even when
+		// its internal cap is smaller than the requested limit.
+		c.warn(Warning{
+			Code:      "PR_FILES_COVERAGE_UNVERIFIED",
+			Message:   "Data Center supplied no usable continuation. Its changed-file list may be capped.",
+			NextSteps: []string{gitHint},
+		})
+	}
+	res.Items = raw.diffstats()
+	SortDiffstat(res.Items)
+	return res, nil
+}
+
+func (c *apiClient) cloudDiffstatPage(ctx context.Context, path string, q url.Values) (ListResult[Diffstat], error) {
+	var raw struct {
+		Values []struct {
+			Status       string `json:"status"`
+			LinesAdded   int    `json:"lines_added"`
+			LinesRemoved int    `json:"lines_removed"`
+			Old          *struct {
+				Path string `json:"path"`
+			} `json:"old"`
+			New *struct {
+				Path string `json:"path"`
+			} `json:"new"`
+		} `json:"values"`
+		Next string `json:"next"`
+	}
+	if err := c.getJSON(ctx, path, q, &raw); err != nil {
+		return ListResult[Diffstat]{}, err
+	}
+	res := ListResult[Diffstat]{Next: cloudNextCursor(raw.Next)}
 	for _, v := range raw.Values {
 		d := Diffstat{
-			Path:   v.Path.ToString,
-			Status: normalizeDiffstatStatus(v.Type),
+			Status:       normalizeDiffstatStatus(v.Status),
+			LinesAdded:   v.LinesAdded,
+			LinesRemoved: v.LinesRemoved,
 		}
-		if v.SrcPath != nil {
-			d.OldPath = v.SrcPath.ToString
+		if v.New != nil {
+			d.Path = v.New.Path
+		}
+		if v.Old != nil {
+			d.OldPath = v.Old.Path
+		}
+		if d.Path == "" && d.OldPath != "" {
+			d.Path = d.OldPath
 		}
 		res.Items = append(res.Items, d)
 	}
 	SortDiffstat(res.Items)
 	return res, nil
+}
+
+type dcChangePage struct {
+	Values []struct {
+		Path    *dcDiffPath `json:"path"`
+		SrcPath *dcDiffPath `json:"srcPath"`
+		Type    string      `json:"type"`
+	} `json:"values"`
+	dcPage
+}
+
+func (page dcChangePage) diffstats() []Diffstat {
+	var files []Diffstat
+	for _, v := range page.Values {
+		d := Diffstat{
+			Path:    pathOf(v.Path),
+			OldPath: pathOf(v.SrcPath),
+			Status:  normalizeDiffstatStatus(v.Type),
+		}
+		files = append(files, d)
+	}
+	return files
 }
 
 // GetPRDiffByPath returns the unified-diff text for a single file in a PR,
@@ -235,7 +264,7 @@ func normalizeDiffstatStatus(s string) string {
 		return "removed"
 	case "modified", "modify":
 		return "modified"
-	case "renamed", "rename":
+	case "renamed", "rename", "move":
 		return "renamed"
 	case "copied", "copy":
 		return "copied"

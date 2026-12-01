@@ -86,10 +86,14 @@ func TestPRStatusNestedRepliesAndCommentCountDC(t *testing.T) {
 							"id": 12, "action": "COMMENTED", "commentAction": "ADDED", "createdDate": rootMS,
 							"user": map[string]any{"name": "alice", "slug": "alice"},
 							"comment": map[string]any{
-								"id": 200, "version": 0, "text": "Second comment by alice",
+								"id": 200, "version": 0, "text": "User(s) bob has been added automatically as a predefined branch reviewer.",
 								"state": "RESOLVED", "severity": "NORMAL",
 								"createdDate": rootMS, "updatedDate": rootMS,
 								"author": map[string]any{"name": "alice", "slug": "alice"},
+								"comments": []any{map[string]any{
+									"id": 201, "text": "I also checked the caller.",
+									"author": map[string]any{"name": "alice", "slug": "alice"},
+								}},
 							},
 						},
 					},
@@ -271,9 +275,9 @@ func TestListPRFilesPagePaginationNonContiguousDC(t *testing.T) {
 			}`))
 		case "37":
 			_, _ = w.Write([]byte(`{
-				"isLastPage": true,
+				"start": 37, "isLastPage": true,
 				"values": [
-					{"path":{"toString":"c.go"},"srcPath":{"toString":"old_c.go"},"type":"MOVE"}
+					{"path":{"components":["c.go"]},"srcPath":{"components":["old_c.go"]},"type":"MOVE"}
 				]
 			}`))
 		default:
@@ -441,7 +445,7 @@ func TestCommentMetadataURLVersionEditedAndTask(t *testing.T) {
 			},
 		}
 		var flat []Comment
-		flattenDCCommentWithURL("https://bb.example", RepoRef{Workspace: "PROJ", Slug: "demo"}, 7, 0, nil, root, &flat)
+		flattenDCComment("https://bb.example", RepoRef{Workspace: "PROJ", Slug: "demo"}, 7, 0, nil, root, &flat)
 		if len(flat) != 2 {
 			t.Fatalf("len = %d, want 2", len(flat))
 		}
@@ -531,20 +535,26 @@ func TestListPRsUpdatedSinceEarlyStopDCAndCloud(t *testing.T) {
 			}
 		}))
 
-		res, err := c.ListPRs(context.Background(), PRListOpts{
+		opt := PRListOpts{
 			Repo:         RepoRef{Workspace: "PROJ", Slug: "demo"},
 			State:        "MERGED",
 			Author:       "bob",
 			UpdatedSince: since,
-		})
-		if err != nil {
-			t.Fatal(err)
 		}
-		if pagesFetched != 2 {
-			t.Fatalf("pagesFetched = %d, want 2", pagesFetched)
+		page, err := c.ListPRs(context.Background(), opt)
+		if err != nil || pagesFetched != 1 || page.Next != "10" || len(page.Items) != 1 || page.Items[0].ID != 101 {
+			t.Fatalf("first page = %+v, fetched %d pages, err = %v", page, pagesFetched, err)
 		}
-		if res.Next != "" || len(res.Items) != 2 || res.Items[0].ID != 101 || res.Items[1].ID != 99 {
-			t.Fatalf("res = %+v (next=%q), want IDs [101, 99] and empty next", res.Items, res.Next)
+		opt.Cursor = page.Next
+		page, err = c.ListPRs(context.Background(), opt)
+		if err != nil || pagesFetched != 2 || page.Next != "" || len(page.Items) != 1 || page.Items[0].ID != 99 {
+			t.Fatalf("resumed page = %+v, fetched %d pages, err = %v", page, pagesFetched, err)
+		}
+		opt.Cursor = ""
+		opt.Reviewer = "zoe"
+		page, err = c.ListPRs(context.Background(), opt)
+		if err != nil || pagesFetched != 3 || len(page.Items) != 0 || page.Next != "10" {
+			t.Fatalf("empty filtered page = %+v, fetched %d pages, err = %v", page, pagesFetched, err)
 		}
 
 		// Without --all and without --updated-since, --author still rejects with helpful guidance.
@@ -887,3 +897,81 @@ func TestGetCommitStatCloudAndDC(t *testing.T) {
 }
 
 func intPtr(v int) *int { return &v }
+
+func TestWithdrawOnlyRechecksParticipantAfterIdentityLookup(t *testing.T) {
+	status := "NEEDS_WORK"
+	writes := 0
+	c := newWriteTestClient(t, FlavorDataCenter, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method != http.MethodGet:
+			writes++
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/pull-requests/7"):
+			_, _ = w.Write([]byte(`{"reviewers":[{"user":{"slug":"alice"},"status":"` + status + `"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/application-properties"):
+			w.Header().Set("X-AUSERNAME", "alice")
+			status = "APPROVED"
+		case strings.HasSuffix(r.URL.Path, "/users/alice"):
+			_, _ = w.Write([]byte(`{"name":"alice","slug":"alice"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	result, err := c.SubmitPRReview(context.Background(), SubmitPRReviewReq{
+		Repo: RepoRef{Workspace: "PROJ", Slug: "demo"}, PRID: 7, Verdict: ReviewVerdictWithdrawRequestChanges,
+	})
+	if err == nil || cerrors.AsCLIError(err).Code != "PR_NO_CHANGE_REQUEST" || result != nil || writes != 0 {
+		t.Fatalf("withdraw after approval: result=%+v err=%v writes=%d", result, err, writes)
+	}
+}
+
+func TestCompositeResolutionPreservesValidatedCommentVersion(t *testing.T) {
+	const path = "/rest/api/1.0/projects/PROJ/repos/demo/pull-requests/7"
+	version := 3
+	var reads, puts, votes int
+	c := newWriteTestClient(t, FlavorDataCenter, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == path:
+			_, _ = w.Write([]byte(`{"id":7,"state":"OPEN"}`))
+		case r.Method == http.MethodGet && r.URL.Path == path+"/comments/55":
+			reads++
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 55, "version": version, "state": "OPEN"})
+		case r.Method == http.MethodPost && r.URL.Path == path+"/comments":
+			version++ // A concurrent edit after Phase 1 changes the resolution target.
+			_, _ = w.Write([]byte(`{"id":60,"text":"Review note."}`))
+		case r.Method == http.MethodPut && r.URL.Path == path+"/comments/55":
+			puts++
+			var body struct{ Version int }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if body.Version != version {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"errors":[{"message":"Comment version changed"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":55,"state":"RESOLVED"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == path+"/approve":
+			votes++
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	result, err := c.SubmitPRReview(context.Background(), SubmitPRReviewReq{
+		Repo: RepoRef{Workspace: "PROJ", Slug: "demo"}, PRID: 7,
+		Verdict: ReviewVerdictUnapprove, Comments: []ReviewCommentInput{{Content: "Review note."}}, ResolveComments: []int{55},
+	})
+	if err == nil || cerrors.AsCLIError(err).Code != "REVIEW_PARTIAL_FAILURE" || cerrors.AsCLIError(err).HTTPStatus != http.StatusConflict {
+		t.Fatalf("want partial failure on version conflict, got %v", err)
+	}
+	if result == nil || len(result.PostedComments) != 1 || result.PostedComments[0].ID != 60 || len(result.ResolvedComments) != 0 || result.VoteApplied || result.FailedItem == nil || result.FailedItem.CommentID != 55 {
+		t.Fatalf("unexpected partial result %+v", result)
+	}
+	if reads != 1 || puts != 1 || votes != 0 {
+		t.Fatalf("comment version reads=%d resolution attempts=%d votes=%d", reads, puts, votes)
+	}
+}

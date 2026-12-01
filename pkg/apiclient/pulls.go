@@ -84,7 +84,9 @@ func (c *apiClient) ListPRs(ctx context.Context, opt PRListOpts) (ListResult[Pul
 					"bitbucket-cli pr list --repo <project>/<repo> "+example+" --all",
 				)
 		}
-		return c.listAllDCFilteredPRs(ctx, opt)
+		if opt.FilterAll {
+			return c.listAllDCFilteredPRs(ctx, opt)
+		}
 	}
 	return c.listDCPrPage(ctx, opt)
 }
@@ -131,26 +133,16 @@ func (c *apiClient) cloudPRFilter(ctx context.Context, opt PRListOpts) (string, 
 
 func (c *apiClient) listAllDCFilteredPRs(ctx context.Context, opt PRListOpts) (ListResult[PullRequest], error) {
 	var items []PullRequest
-	cursor := opt.Cursor
 	for {
-		pageOpt := opt
-		pageOpt.Cursor = cursor
-		pageOpt.Author = ""
-		pageOpt.Reviewer = ""
-		pageOpt.FilterAll = false
-		page, err := c.listDCPrPage(ctx, pageOpt)
+		page, err := c.listDCPrPage(ctx, opt)
 		if err != nil {
 			return ListResult[PullRequest]{}, err
 		}
-		for _, pr := range page.Items {
-			if prMatchesUsers(pr, opt.Author, opt.Reviewer) {
-				items = append(items, pr)
-			}
-		}
+		items = append(items, page.Items...)
 		if page.Next == "" {
 			return ListResult[PullRequest]{Items: items}, nil
 		}
-		cursor = page.Next
+		opt.Cursor = page.Next
 	}
 }
 
@@ -221,7 +213,9 @@ func (c *apiClient) listDCPrPage(ctx context.Context, opt PRListOpts) (ListResul
 				break
 			}
 		}
-		res.Items = append(res.Items, pr)
+		if prMatchesUsers(pr, opt.Author, opt.Reviewer) {
+			res.Items = append(res.Items, pr)
+		}
 	}
 	return res, nil
 }
@@ -276,7 +270,7 @@ func (c *apiClient) GetPRFileDiffs(ctx context.Context, repo RepoRef, id int, pa
 		return nil, err
 	}
 	endpoint, query := c.prDiffEndpoint(repo, id, path)
-	body, ct, err := c.getDiffBody(ctx, endpoint, query)
+	body, ct, err := c.getDiffBody(ctx, endpoint, query, acceptDiffText)
 	if err != nil {
 		return nil, err
 	}
@@ -286,7 +280,7 @@ func (c *apiClient) GetPRFileDiffs(ctx context.Context, repo RepoRef, id int, pa
 // fetchDiffDetail fetches a diff endpoint and returns display-ready unified-diff
 // text along with truncation metadata when the server returned a JSON hunk model.
 func (c *apiClient) fetchDiffDetail(ctx context.Context, endpoint string, query url.Values, requestedPath string) (*PRDiffResult, error) {
-	body, ct, err := c.getDiffBody(ctx, endpoint, query)
+	body, ct, err := c.getDiffBody(ctx, endpoint, query, acceptDiffText)
 	if err != nil {
 		return nil, err
 	}
@@ -297,12 +291,9 @@ func (c *apiClient) fetchDiffDetail(ctx context.Context, endpoint string, query 
 	if perr != nil {
 		return nil, errDiffParse(ct, body, perr)
 	}
-	truncatedPaths := truncatedDiffPaths(files, requestedPath)
-	truncated := respTruncated || len(truncatedPaths) > 0
-	if !truncated {
-		truncatedPaths = nil
-	}
+	truncated, truncatedPaths := diffTruncation(files, respTruncated, requestedPath)
 	return &PRDiffResult{
+		fileDiffs:      files,
 		Text:           RenderUnifiedDiff(files),
 		Truncated:      truncated,
 		TruncatedFiles: truncatedPaths,
@@ -434,32 +425,7 @@ func (c *apiClient) ListPRActivity(ctx context.Context, opt PRListOpts) (ListRes
 	}
 	res := ListResult[Activity]{Next: nextOffsetToken(raw.dcPage)}
 	for _, a := range raw.Values {
-		entry := Activity{
-			Kind:        strings.ToLower(a.Action),
-			Actor:       mapDCUser(a.User),
-			When:        epochToISO(a.CreatedDate),
-			PullRequest: prRef,
-		}
-		if a.Comment != nil {
-			cm := mapDCCommentWithURL(c.baseURL, opt.Repo, prID, *a.Comment)
-			// DC hoists an inline comment's anchor onto the activity.
-			if cm.Inline == nil {
-				cm.Inline = inlineFromDCAnchor(a.CommentAnchor)
-			}
-			entry.Kind = "comment"
-			entry.Comment = &cm
-			entry.System = isDCSystemComment(a.CommentAction, a.Comment.Text)
-		}
-		switch strings.ToUpper(a.Action) {
-		case "APPROVED":
-			entry.Kind = "approval"
-			entry.Approved = true
-		case "MERGED":
-			entry.Kind = "merge"
-		case "DECLINED":
-			entry.Kind = "decline"
-		}
-		res.Items = append(res.Items, entry)
+		res.Items = append(res.Items, mapDCActivity(c.baseURL, prRef, a))
 	}
 	return res, nil
 }

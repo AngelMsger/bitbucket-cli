@@ -446,52 +446,21 @@ func newPRDiffCmd(s *appState) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if commentable {
-				// List the line numbers each file can carry an inline comment on, so
-				// an agent picks valid `--inline <path>:<line>` anchors up front
-				// instead of probing them one at a time.
-				files, ferr := client.GetPRFileDiffs(ctx, ref, id, path)
-				if ferr != nil {
-					return ferr
-				}
-				if err := s.emit(commentableRanges(files)); err != nil {
-					return err
-				}
-				var truncatedFiles []string
-				seen := map[string]bool{}
-				for _, f := range files {
-					if !f.Truncated {
-						continue
-					}
-					p := f.NewPath
-					if p == "" {
-						p = f.OldPath
-					}
-					if p == "" {
-						p = path
-					}
-					if p != "" && !seen[p] {
-						seen[p] = true
-						truncatedFiles = append(truncatedFiles, p)
-					}
-				}
-				if len(truncatedFiles) > 0 {
-					emitDiffTruncationNotice(args[0], path, truncatedFiles)
-				}
-				return nil
-			}
 			detail, err := client.GetPRDiffDetail(ctx, ref, id, path)
 			if err != nil {
 				return err
 			}
-			diff := detail.Text
-			if lineNumbers {
-				// Annotate with an "old new" gutter so the agent can read the exact
-				// new-file line number to pass to `comment add --inline <path>:<line>`.
-				diff = apiclient.AnnotateDiffWithLineNumbers(diff)
+			if commentable {
+				err = s.emit(commentableRanges(detail.FileDiffs()))
+			} else {
+				diff := detail.Text
+				if lineNumbers {
+					diff = apiclient.AnnotateDiffWithLineNumbers(diff)
+				}
+				_, err = fmt.Fprint(os.Stdout, diff)
 			}
-			if _, werr := fmt.Fprint(os.Stdout, diff); werr != nil {
-				return werr
+			if err != nil {
+				return err
 			}
 			if detail.Truncated {
 				emitDiffTruncationNotice(args[0], path, detail.TruncatedFiles)

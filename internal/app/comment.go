@@ -42,18 +42,16 @@ func newCommentListCmd(s *appState) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if hasHumanReply && (!all || cursor != "") {
+				return cerrors.New(cerrors.CategoryUsage, "COMMENT_FILTER_REQUIRES_ALL",
+					"--has-human-reply requires --all from the first page to identify the complete reply chain").
+					WithNextSteps("Repeat comment list with --all and omit --cursor", "bitbucket-cli pr threads "+prArg+" --has-human-reply")
+			}
 			ctx, cancel := cmdContext(s)
 			defer cancel()
 			client, err := s.newClient(ctx)
 			if err != nil {
 				return err
-			}
-			var me, targetActor *apiclient.User
-			if strings.TrimSpace(actor) != "" {
-				me, targetActor, err = resolveCommentIdentityAndActor(ctx, client, actor)
-				if err != nil {
-					return err
-				}
 			}
 			fetch := func(c string) (apiclient.ListResult[apiclient.Comment], error) {
 				return client.ListPRComments(ctx, apiclient.ListPRCommentsOpts{
@@ -65,15 +63,14 @@ func newCommentListCmd(s *appState) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if len(items) > 0 {
-				if me == nil {
-					if u, uerr := client.CurrentUser(ctx); uerr == nil && u != nil {
-						me = u
-					}
+			if len(items) > 0 || hasHumanReply || strings.TrimSpace(actor) != "" {
+				me, targetActor, err := resolveCommentIdentityAndActor(ctx, client, actor, hasHumanReply)
+				if err != nil {
+					return err
 				}
 				apiclient.EnrichCommentsWithSelf(items, me)
+				items = filterComments(items, unresolved, tasks, aiOnly, hasHumanReply, targetActor)
 			}
-			items = filterComments(items, unresolved, tasks, aiOnly, hasHumanReply, targetActor)
 			return s.emitList(items, info)
 		},
 	}
@@ -82,7 +79,7 @@ func newCommentListCmd(s *appState) *cobra.Command {
 	cmd.Flags().BoolVar(&tasks, "tasks", false, "only comments that are actionable tasks")
 	cmd.Flags().BoolVar(&aiOnly, "ai", false, "only comments with AI attribution (is_ai_attributed)")
 	cmd.Flags().StringVar(&actor, "actor", "", "only comments by this user selector; use 'me' for the authenticated user")
-	cmd.Flags().BoolVar(&hasHumanReply, "has-human-reply", false, "only comments in threads that contain a non-self human reply")
+	cmd.Flags().BoolVar(&hasHumanReply, "has-human-reply", false, "only comments in threads containing a non-self human reply (requires --all from the first page)")
 	addListFlags(cmd, &limit, &all, &cursor)
 	_ = cmd.MarkFlagRequired("pr")
 	return cmd

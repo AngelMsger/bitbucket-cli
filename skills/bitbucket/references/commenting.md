@@ -196,11 +196,15 @@ Filter comments or threads directly:
 ```sh
 bitbucket-cli comment list --pr myws/myrepo/42 --unresolved              # drop resolved threads
 bitbucket-cli comment list --pr myws/myrepo/42 --tasks                   # only actionable tasks
-bitbucket-cli comment list --pr myws/myrepo/42 --ai --has-human-reply    # AI threads with human replies
+bitbucket-cli comment list --pr myws/myrepo/42 --all --ai --has-human-reply  # AI comments in threads with human replies
 bitbucket-cli comment list --pr myws/myrepo/42 --actor me                # comments by me (or a user selector)
 bitbucket-cli pr threads myws/myrepo/42 --ai --has-human-reply           # grouped threads with AI + human reply
 bitbucket-cli comment list --pr myws/myrepo/42 --fields id,parent_id,url,version,edited,resolved,task,is_self,is_ai_attributed,author_kind
 ```
+
+`--has-human-reply` needs the current account identity. On `comment list`,
+pass `--all` from the first page so roots and replies can be matched across
+page boundaries. `pr threads` already reads the full discussion.
 
 `pr threads` supports `--unresolved`, `--comment <id>`, `--ai`, `--actor
 <user|me>`, and `--has-human-reply`, making it the recommended entry point for

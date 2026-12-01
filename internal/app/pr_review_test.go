@@ -1,9 +1,7 @@
 package app
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/angelmsger/bitbucket-cli/pkg/apiclient"
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
-	"github.com/zalando/go-keyring"
 )
 
 func TestParseReviewInput(t *testing.T) {
@@ -184,54 +181,9 @@ func runCommandCapture(t *testing.T, readOnly bool, stdin string, baseURL string
 
 func runCommandCaptureWithFlavor(t *testing.T, readOnly bool, stdin string, baseURL string, flavor string, extraArgs ...string) (string, error) {
 	t.Helper()
-	keyring.MockInit()
-	t.Setenv("BITBUCKET_TOKEN", "test-pat")
-	t.Setenv("BITBUCKET_PERSONAL_ACCESS_TOKEN", "")
-	t.Setenv("BITBUCKET_USERNAME", "")
-	t.Setenv("BITBUCKET_PASSWORD", "")
-	t.Setenv("BITBUCKET_API_TOKEN", "")
-	t.Setenv("BITBUCKET_SERVER", "")
-	t.Setenv("BITBUCKET_CONTEXT", "")
-	t.Setenv("BITBUCKET_CLI_NO_SKILL_HINT", "1")
-	t.Setenv("BITBUCKET_CLI_NO_CONTEXT_HINT", "1")
-	if readOnly {
-		t.Setenv("BITBUCKET_CLI_READ_ONLY", "1")
-	} else {
-		t.Setenv("BITBUCKET_CLI_READ_ONLY", "")
-	}
-
-	oldStdout := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout = w
-	defer func() { os.Stdout = oldStdout }()
-
-	cmd := NewRootCmd()
-	args := []string{
-		"--config", t.TempDir(),
-		"--auth-scheme", "pat",
-		"--format", "json",
-	}
-	if baseURL != "" {
-		args = append(args, "--base-url", baseURL)
-	}
-	if flavor != "" {
-		args = append(args, "--flavor", flavor)
-	}
-	args = append(args, extraArgs...)
-	cmd.SetArgs(args)
-	if stdin != "" {
-		cmd.SetIn(strings.NewReader(stdin))
-	}
-	cmd.SetErr(new(bytes.Buffer))
-
-	runErr := cmd.Execute()
-	_ = w.Close()
-	outBytes, _ := io.ReadAll(r)
-	_ = r.Close()
-	return string(outBytes), runErr
+	args := append([]string{"--format", "json"}, extraArgs...)
+	out, _, err := runCommandCaptureBoth(t, readOnly, stdin, baseURL, flavor, args...)
+	return out, err
 }
 
 func TestPRReviewCLIContract(t *testing.T) {

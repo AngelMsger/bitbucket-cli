@@ -119,7 +119,6 @@ type PRReviewResult struct {
 type preparedPRReview struct {
 	plan        *PRReviewPlan
 	commentReqs []AddPRCommentReq
-	resolveReqs []ResolvePRCommentReq
 	vote        *preparedVote
 }
 
@@ -179,15 +178,15 @@ func (c *apiClient) SubmitPRReview(ctx context.Context, req SubmitPRReviewReq) (
 		res.PostedComments = append(res.PostedComments, *cm)
 	}
 
-	for i, rreq := range prep.resolveReqs {
-		cm, rerr := c.ResolvePRComment(ctx, rreq)
+	for i, resolution := range prep.plan.Resolutions {
+		cm, rerr := c.executeCommentResolution(ctx, req.Repo, req.PRID, resolution.CommentID, resolution.Request)
 		if rerr != nil {
 			ce := cerrors.AsCLIError(rerr)
 			body := ce.Payload().Error
 			res.FailedItem = &PRReviewFailure{
 				Kind:      "resolve",
 				Index:     i,
-				CommentID: rreq.ID,
+				CommentID: resolution.CommentID,
 				Error:     &body,
 			}
 			return res, reviewPartialFailure(ce.Category, ce.HTTPStatus, res)
@@ -195,95 +194,72 @@ func (c *apiClient) SubmitPRReview(ctx context.Context, req SubmitPRReviewReq) (
 		res.ResolvedComments = append(res.ResolvedComments, *cm)
 	}
 
-	if prep.vote != nil {
-		if len(prep.commentReqs) > 0 || len(prep.resolveReqs) > 0 {
-			expectedHead := prep.plan.SourceCommit
-			if expectedHead == "" {
-				expectedHead = strings.TrimSpace(req.ExpectedSourceCommit)
-			}
-			expectedDestBranch := strings.TrimSpace(req.ExpectedDestinationBranch)
-			if expectedDestBranch == "" {
-				expectedDestBranch = prep.plan.DestinationBranch
-			}
-			expectedDestCommit := strings.TrimSpace(req.ExpectedDestinationCommit)
-			needsDCWithdrawRecheck := c.flavor == FlavorDataCenter && prep.plan.Verdict == ReviewVerdictWithdrawRequestChanges
-
-			if expectedHead != "" || expectedDestBranch != "" || expectedDestCommit != "" || needsDCWithdrawRecheck {
-				scope := PRScopeSummary
-				if needsDCWithdrawRecheck {
-					scope = PRScopeFull
-				}
-				freshPR, gerr := c.GetPR(ctx, GetPROpts{Repo: req.Repo, ID: req.PRID, Scope: scope})
-				if gerr != nil {
-					ce := cerrors.AsCLIError(gerr)
-					body := ce.Payload().Error
-					res.FailedItem = &PRReviewFailure{
-						Kind:    "vote",
-						Verdict: prep.plan.Verdict,
-						Error:   &body,
-					}
-					return res, reviewPartialFailure(ce.Category, ce.HTTPStatus, res)
-				}
-				if expectedHead != "" && !commitsMatch(freshPR.Source.Commit, expectedHead) {
-					ce := prHeadMovedError(prep.plan.PR, freshPR.Source.Commit, expectedHead)
-					body := ce.Payload().Error
-					res.FailedItem = &PRReviewFailure{
-						Kind:    "vote",
-						Verdict: prep.plan.Verdict,
-						Error:   &body,
-					}
-					return res, reviewPartialFailure(cerrors.CategoryConflict, 0, res)
-				}
-				if expectedDestBranch != "" && (strings.TrimSpace(req.ExpectedDestinationBranch) != "" || freshPR.Destination.Branch != "") &&
-					!branchesMatch(freshPR.Destination.Branch, expectedDestBranch) {
-					ce := prTargetBranchMovedError(prep.plan.PR, freshPR.Destination.Branch, expectedDestBranch)
-					body := ce.Payload().Error
-					res.FailedItem = &PRReviewFailure{
-						Kind:    "vote",
-						Verdict: prep.plan.Verdict,
-						Error:   &body,
-					}
-					return res, reviewPartialFailure(cerrors.CategoryConflict, 0, res)
-				}
-				if expectedDestCommit != "" && !commitsMatch(freshPR.Destination.Commit, expectedDestCommit) {
-					ce := prTargetCommitMovedError(prep.plan.PR, freshPR.Destination.Commit, expectedDestCommit)
-					body := ce.Payload().Error
-					res.FailedItem = &PRReviewFailure{
-						Kind:    "vote",
-						Verdict: prep.plan.Verdict,
-						Error:   &body,
-					}
-					return res, reviewPartialFailure(cerrors.CategoryConflict, 0, res)
-				}
-				if needsDCWithdrawRecheck {
-					if werr := checkDCChangeRequest(freshPR, req.Repo, req.PRID, prep.vote.userSlug); werr != nil {
-						ce := cerrors.AsCLIError(werr)
-						body := ce.Payload().Error
-						res.FailedItem = &PRReviewFailure{
-							Kind:    "vote",
-							Verdict: prep.plan.Verdict,
-							Error:   &body,
-						}
-						return res, reviewPartialFailure(ce.Category, ce.HTTPStatus, res)
-					}
-				}
-			}
-		}
-
-		if verr := c.doWriteJSON(ctx, prep.vote.method, prep.vote.path, nil, prep.vote.payload, nil, prReviewWriteTarget(req.Repo, req.PRID)); verr != nil {
-			ce := cerrors.AsCLIError(verr)
-			body := ce.Payload().Error
-			res.FailedItem = &PRReviewFailure{
-				Kind:    "vote",
-				Verdict: prep.plan.Verdict,
-				Error:   &body,
-			}
-			return res, reviewPartialFailure(ce.Category, ce.HTTPStatus, res)
-		}
-		res.VoteApplied = true
+	if prep.vote == nil {
+		return res, nil
 	}
-
+	// Data Center pins approve/request-changes to the source SHA at the PUT.
+	// A guarded withdrawal or an explicit destination pin also needs a fresh
+	// PR read after the participant identity lookup, even on vote-only runs.
+	wroteComments := len(res.PostedComments) > 0 || len(res.ResolvedComments) > 0
+	checkParticipant := prep.vote.userSlug != "" && (prep.plan.Verdict == ReviewVerdictWithdrawRequestChanges ||
+		req.ExpectedDestinationBranch != "" || req.ExpectedDestinationCommit != "")
+	if wroteComments || checkParticipant {
+		err = c.recheckPRReviewVote(ctx, req, prep)
+		if err != nil && !wroteComments {
+			return nil, err
+		}
+	}
+	if err == nil {
+		err = c.doWriteJSON(ctx, prep.vote.method, prep.vote.path, nil, prep.vote.payload, nil, prReviewWriteTarget(req.Repo, req.PRID))
+	}
+	if err != nil {
+		ce := cerrors.AsCLIError(err)
+		body := ce.Payload().Error
+		res.FailedItem = &PRReviewFailure{Kind: "vote", Verdict: prep.plan.Verdict, Error: &body}
+		return res, reviewPartialFailure(ce.Category, ce.HTTPStatus, res)
+	}
+	res.VoteApplied = true
 	return res, nil
+}
+
+func (c *apiClient) recheckPRReviewVote(ctx context.Context, req SubmitPRReviewReq, prep *preparedPRReview) error {
+	scope := PRScopeSummary
+	withdrawing := c.flavor == FlavorDataCenter && prep.plan.Verdict == ReviewVerdictWithdrawRequestChanges
+	if withdrawing {
+		scope = PRScopeFull
+	}
+	pr, err := c.GetPR(ctx, GetPROpts{Repo: req.Repo, ID: req.PRID, Scope: scope})
+	if err != nil {
+		return err
+	}
+	expectedHead := prep.plan.SourceCommit
+	if expectedHead == "" {
+		expectedHead = strings.TrimSpace(req.ExpectedSourceCommit)
+	}
+	expectedBranch := strings.TrimSpace(req.ExpectedDestinationBranch)
+	if expectedBranch == "" && pr.Destination.Branch != "" {
+		expectedBranch = prep.plan.DestinationBranch
+	}
+	if err := checkReviewBaseline(prep.plan.PR, pr, expectedHead, expectedBranch, strings.TrimSpace(req.ExpectedDestinationCommit)); err != nil {
+		return err
+	}
+	if withdrawing {
+		return checkDCChangeRequest(pr, req.Repo, req.PRID, prep.vote.userSlug)
+	}
+	return nil
+}
+
+func checkReviewBaseline(ref string, pr *PullRequest, source, branch, destination string) error {
+	if source != "" && !commitsMatch(pr.Source.Commit, source) {
+		return prHeadMovedError(ref, pr.Source.Commit, source)
+	}
+	if branch != "" && !branchesMatch(pr.Destination.Branch, branch) {
+		return prTargetBranchMovedError(ref, pr.Destination.Branch, branch)
+	}
+	if destination != "" && !commitsMatch(pr.Destination.Commit, destination) {
+		return prTargetCommitMovedError(ref, pr.Destination.Commit, destination)
+	}
+	return nil
 }
 
 // buildPRReviewVote constructs the HTTP vote request shared by dry-run preview
@@ -467,14 +443,9 @@ func (c *apiClient) preparePRReview(ctx context.Context, req SubmitPRReviewReq) 
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(req.ExpectedSourceCommit) != "" && !commitsMatch(pr.Source.Commit, req.ExpectedSourceCommit) {
-		return nil, prHeadMovedError(prRefStr, pr.Source.Commit, req.ExpectedSourceCommit)
-	}
-	if strings.TrimSpace(req.ExpectedDestinationBranch) != "" && !branchesMatch(pr.Destination.Branch, req.ExpectedDestinationBranch) {
-		return nil, prTargetBranchMovedError(prRefStr, pr.Destination.Branch, req.ExpectedDestinationBranch)
-	}
-	if strings.TrimSpace(req.ExpectedDestinationCommit) != "" && !commitsMatch(pr.Destination.Commit, req.ExpectedDestinationCommit) {
-		return nil, prTargetCommitMovedError(prRefStr, pr.Destination.Commit, req.ExpectedDestinationCommit)
+	if err := checkReviewBaseline(prRefStr, pr, strings.TrimSpace(req.ExpectedSourceCommit),
+		strings.TrimSpace(req.ExpectedDestinationBranch), strings.TrimSpace(req.ExpectedDestinationCommit)); err != nil {
+		return nil, err
 	}
 
 	type cachedFileDiff struct {
@@ -573,17 +544,15 @@ func (c *apiClient) preparePRReview(ctx context.Context, req SubmitPRReviewReq) 
 		})
 	}
 
-	resolveReqs := make([]ResolvePRCommentReq, 0, len(uniqueResolveIDs))
 	for _, cid := range uniqueResolveIDs {
 		rreq := ResolvePRCommentReq{Repo: req.Repo, PRID: req.PRID, ID: cid, Resolve: true}
-		m, p, payload, rerr := c.buildResolvePRComment(ctx, rreq)
+		write, rerr := c.DescribeWrite(ctx, rreq)
 		if rerr != nil {
 			return nil, rerr
 		}
-		resolveReqs = append(resolveReqs, rreq)
 		plan.Resolutions = append(plan.Resolutions, PRReviewResolvePlan{
 			CommentID: cid,
-			Request:   WriteRequestPlan{Method: m, URL: c.baseURL + p, Payload: payload},
+			Request:   write,
 		})
 	}
 
@@ -603,7 +572,7 @@ func (c *apiClient) preparePRReview(ctx context.Context, req SubmitPRReviewReq) 
 		}
 	}
 
-	return &preparedPRReview{plan: plan, commentReqs: commentReqs, resolveReqs: resolveReqs, vote: vote}, nil
+	return &preparedPRReview{plan: plan, commentReqs: commentReqs, vote: vote}, nil
 }
 
 // findExactFileDiff matches a path strictly against a diff entry's old or new

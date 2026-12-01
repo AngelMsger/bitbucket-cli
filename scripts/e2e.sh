@@ -554,6 +554,18 @@ assert_contains     "B2 pr files --cursor 37 reads page 2"  "src/beta.go" \
                                                             "${CLI[@]}" pr files PROJ/demo/5 --cursor 37
 assert_contains     "B2 pr files --all collects both pages" "src/beta.go" \
                                                             "${CLI[@]}" pr files PROJ/demo/5 --all
+# A DC server with the documented one-page /changes behavior can truncate
+# below the request limit and ignore start. --all must keep this visible.
+PF_STDERR="$(mktemp)"
+PF_STDOUT="$("${CLI[@]}" pr files PROJ/demo/1 --all 2>"$PF_STDERR")"
+if [[ "$PF_STDOUT" == *"src/server.go"* ]] && jq -se 'any(.[]; ._notice.warning.code == "PR_FILES_COVERAGE_UNVERIFIED")' "$PF_STDERR" >/dev/null; then
+  pass "pr files warns when the DC endpoint cannot verify complete coverage"
+else
+  fail "pr files one-page DC coverage"; cat "$PF_STDERR"
+fi
+rm -f "$PF_STDERR"
+assert_err_contains "pr files rejects ignored DC cursor" "PR_FILES_CURSOR_UNAVAILABLE" \
+                    "${CLI[@]}" pr files PROJ/demo/1 --cursor 37
 DIFF_STDERR="$(mktemp)"
 DIFF_STDOUT="$("${CLI[@]}" pr diff PROJ/demo/5 2>"$DIFF_STDERR")"
 if [[ "$DIFF_STDOUT" == *"+package alpha"* && "$DIFF_STDOUT" != *"_notice"* && "$(cat "$DIFF_STDERR")" == *'"truncated":true'* && "$(cat "$DIFF_STDERR")" == *'"src/alpha.go"'* ]]; then
@@ -582,7 +594,7 @@ else
   fail "B3 pr threads metadata"; printf '%s\n' "$TH5_OUT" | head -20
 fi
 assert_contains     "B3 comment list --ai --has-human-reply" '"id": 9500' \
-                                                            "${CLI[@]}" comment list --pr PROJ/demo/5 --ai --has-human-reply
+                                                            "${CLI[@]}" comment list --pr PROJ/demo/5 --ai --has-human-reply --all
 
 # B4: pr list --author bob --state MERGED --updated-since 7d stops early without --all.
 B4_OUT="$("${CLI[@]}" pr list --repo PROJ/demo --author bob --state MERGED --updated-since 7d --format json 2>/dev/null)"

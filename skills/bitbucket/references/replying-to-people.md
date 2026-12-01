@@ -7,7 +7,7 @@ feedback or continuing a discussion while reviewing someone else's PR.
 ## Classify the counterpart and reply chain
 
 Use `pr threads <ref>` (or `pr threads <ref> --ai --has-human-reply`) and
-`comment list --pr <ref>` (`--ai`, `--actor <user|me>`, `--has-human-reply`),
+`comment list --pr <ref> --all` (`--ai`, `--actor <user|me>`, `--has-human-reply`),
 which expose `is_self`, `is_ai_attributed`, `author_kind` (`human` | `bot` |
 `unknown`), `parent_id`, `url`, `version`, `edited`, `task`, and `resolved`.
 Check both the root comment and the exact message being answered: a thread

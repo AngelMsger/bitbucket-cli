@@ -317,34 +317,18 @@ func (c *apiClient) listDCActivitiesAndComments(ctx context.Context, repo RepoRe
 			return nil, nil, err
 		}
 		for _, a := range raw.Values {
-			entry := Activity{
-				Kind:        strings.ToLower(a.Action),
-				Actor:       mapDCUser(a.User),
-				When:        epochToISO(a.CreatedDate),
-				PullRequest: prRef,
-			}
-			if a.Comment != nil {
-				cm := mapDCCommentWithURL(c.baseURL, repo, prID, *a.Comment)
-				if cm.Inline == nil {
-					cm.Inline = inlineFromDCAnchor(a.CommentAnchor)
-				}
-				entry.Kind = "comment"
-				entry.Comment = &cm
-				entry.System = isDCSystemComment(a.CommentAction, a.Comment.Text)
-				if !entry.System {
-					flattenDCCommentWithURL(c.baseURL, repo, prID, 0, a.CommentAnchor, *a.Comment, &comments)
-				}
-			}
-			switch strings.ToUpper(a.Action) {
-			case "APPROVED":
-				entry.Kind = "approval"
-				entry.Approved = true
-			case "MERGED":
-				entry.Kind = "merge"
-			case "DECLINED":
-				entry.Kind = "decline"
-			}
+			entry := mapDCActivity(c.baseURL, prRef, a)
 			activities = append(activities, entry)
+			if entry.Comment == nil {
+				continue
+			}
+			if !entry.System {
+				comments = append(comments, *entry.Comment)
+			}
+			// A system-generated root can still have human replies.
+			for _, child := range a.Comment.Comments {
+				flattenDCComment(c.baseURL, repo, prID, a.Comment.ID, nil, child, &comments)
+			}
 		}
 		next := nextOffsetToken(raw.dcPage)
 		if next == "" {
@@ -419,7 +403,7 @@ func countUserComments(comments []Comment, me User) int {
 			}
 			seen[cm.ID] = true
 		}
-		if userMatchesUser(cm.Author, me) {
+		if SameUser(cm.Author, me) {
 			n++
 		}
 	}
@@ -456,7 +440,7 @@ func analyzeCommentsAfterVote(comments []Comment, me User, votedAt time.Time) (m
 	}
 	myRoots := make(map[int]bool)
 	for _, cm := range comments {
-		if userMatchesUser(cm.Author, me) {
+		if SameUser(cm.Author, me) {
 			if cm.ID != 0 {
 				myRoots[rootOf(cm.ID)] = true
 			} else if cm.ParentID != 0 {
@@ -472,7 +456,7 @@ func analyzeCommentsAfterVote(comments []Comment, me User, votedAt time.Time) (m
 			continue
 		}
 		anyCommentAfterVote = true
-		if userMatchesUser(cm.Author, me) {
+		if SameUser(cm.Author, me) {
 			continue
 		}
 		rootID := 0
@@ -525,7 +509,7 @@ func buildMyReview(flavor Flavor, pr *PullRequest, me *User, activities []Activi
 	// Find the caller's most recent matching vote event in the activity stream.
 	var votedAt time.Time
 	for _, a := range activities {
-		if !userMatchesUser(a.Actor, *me) {
+		if !SameUser(a.Actor, *me) {
 			continue
 		}
 		if !activityMatchesVote(a, vote) {
@@ -587,7 +571,7 @@ func buildMyReview(flavor Flavor, pr *PullRequest, me *User, activities []Activi
 		if !updated {
 			for _, group := range [][]Participant{pr.Participants, pr.Reviewers} {
 				for _, p := range group {
-					if userMatchesUser(p.User, *me) || !isChangeRequestVote(participantVote(p)) {
+					if SameUser(p.User, *me) || !isChangeRequestVote(participantVote(p)) {
 						continue
 					}
 					if t, ok := parseBitbucketTime(p.ParticipatedAt); ok && t.After(votedAt) {

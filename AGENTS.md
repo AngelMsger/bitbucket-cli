@@ -191,7 +191,9 @@ Every Data Center paged response must decode `nextPageStart`. When
 infer it from `start + limit`, `start + size`, or the number of decoded items.
 Bitbucket explicitly allows non-contiguous page starts. Cover paged endpoints
 with a fixture whose `nextPageStart` is deliberately non-contiguous so an
-offset inference cannot pass accidentally.
+offset inference cannot pass accidentally. The Data Center PR changes endpoint
+can cap a single page and ignore `start`. Preserve its coverage warning and
+Git recovery path even when the list has no continuation.
 
 ## Safety modes — `--dry-run` and read-only posture
 

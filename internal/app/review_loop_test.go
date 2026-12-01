@@ -1,9 +1,7 @@
 package app
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +12,7 @@ import (
 	"time"
 
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
+	"github.com/spf13/cobra"
 	"github.com/zalando/go-keyring"
 )
 
@@ -38,20 +37,6 @@ func runCommandCaptureBoth(t *testing.T, readOnly bool, stdin, baseURL, flavor s
 		t.Setenv("BITBUCKET_CLI_READ_ONLY", "")
 	}
 
-	oldOut, oldErr := os.Stdout, os.Stderr
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	errR, errW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout, os.Stderr = outW, errW
-	defer func() {
-		os.Stdout, os.Stderr = oldOut, oldErr
-	}()
-
 	cmd := NewRootCmd()
 	args := []string{
 		"--config", t.TempDir(),
@@ -68,16 +53,39 @@ func runCommandCaptureBoth(t *testing.T, readOnly bool, stdin, baseURL, flavor s
 	if stdin != "" {
 		cmd.SetIn(strings.NewReader(stdin))
 	}
-	cmd.SetErr(errW)
+	return executeCaptured(t, cmd)
+}
 
-	runErr := cmd.Execute()
-	_ = outW.Close()
-	_ = errW.Close()
-	outBytes, _ := io.ReadAll(outR)
-	errBytes, _ := io.ReadAll(errR)
-	_ = outR.Close()
-	_ = errR.Close()
-	return string(outBytes), string(errBytes), runErr
+// A command may write more than an OS pipe buffer before Execute returns.
+func executeCaptured(t *testing.T, cmd *cobra.Command) (string, string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	create := func(name string) *os.File {
+		t.Helper()
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	read := func(f *os.File) string {
+		t.Helper()
+		b, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	stdout := create("stdout")
+	defer stdout.Close()
+	stderr := create("stderr")
+	defer stderr.Close()
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = stdout, stderr
+	defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
+	cmd.SetErr(stderr)
+	err := cmd.Execute()
+	return read(stdout), read(stderr), err
 }
 
 func TestPRFilesPaginationAndDiffTruncationNoticeCLI(t *testing.T) {
@@ -86,7 +94,7 @@ func TestPRFilesPaginationAndDiffTruncationNoticeCLI(t *testing.T) {
 		switch r.URL.Path {
 		case "/rest/api/1.0/projects/PROJ/repos/demo/pull-requests/1/changes":
 			if r.URL.Query().Get("start") == "41" {
-				_, _ = w.Write([]byte(`{"isLastPage":true,"values":[{"path":{"toString":"b.go"},"type":"ADD"}]}`))
+				_, _ = w.Write([]byte(`{"start":41,"isLastPage":true,"values":[{"path":{"toString":"b.go"},"type":"ADD"}]}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"isLastPage":false,"nextPageStart":41,"values":[{"path":{"toString":"a.go"},"type":"MODIFY"}]}`))
@@ -100,6 +108,15 @@ func TestPRFilesPaginationAndDiffTruncationNoticeCLI(t *testing.T) {
 					]}]
 				}]
 			}`))
+		case "/rest/api/1.0/projects/PROJ/repos/demo/pull-requests/1/diff/ok.go":
+			_, _ = w.Write([]byte(`{"diffs":[{"destination":{"toString":"ok.go"}}]}`))
+		case "/rest/api/1.0/projects/PROJ/repos/demo/pull-requests/2/diff":
+			_, _ = w.Write([]byte(`{"truncated":true,"diffs":[]}`))
+		case "/rest/api/1.0/projects/PROJ/repos/demo/pull-requests/2/changes":
+			// DC's one-page implementation ignores start and can cap below limit.
+			_, _ = w.Write([]byte(`{"start":0,"limit":100,"isLastPage":true,"values":[{"path":{"toString":"visible.go"},"type":"ADD"}]}`))
+		case "/rest/api/1.0/projects/PROJ/repos/demo/pull-requests/3/changes":
+			_, _ = w.Write([]byte(`{"start":0,"isLastPage":false,"nextPageStart":0,"values":[]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -163,6 +180,37 @@ func TestPRFilesPaginationAndDiffTruncationNoticeCLI(t *testing.T) {
 	if !strings.Contains(stdout, "+package big") || !strings.Contains(stderr, `"truncated_files":["big.go"]`) {
 		t.Fatalf("pr get --scope diff stdout=%q stderr=%q", stdout, stderr)
 	}
+
+	stdout, stderr, err = runCommandCaptureBoth(t, false, "", srv.URL, "datacenter",
+		"pr", "diff", "PROJ/demo/1", "--path", "ok.go")
+	if err != nil || !strings.Contains(stdout, "ok.go") || strings.TrimSpace(stderr) != "" {
+		t.Fatalf("complete scoped diff stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+
+	stdout, stderr, err = runCommandCaptureBoth(t, false, "", srv.URL, "datacenter",
+		"pr", "diff", "PROJ/demo/2", "--commentable")
+	if err != nil || strings.TrimSpace(stdout) != "[]" || !strings.Contains(stderr, `"truncated":true`) {
+		t.Fatalf("empty truncated ranges stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+
+	for _, limit := range []string{"1", "1000"} {
+		stdout, stderr, err = runCommandCaptureBoth(t, false, "", srv.URL, "datacenter",
+			"pr", "files", "PROJ/demo/2", "--limit", limit, "--all")
+		if err != nil || !strings.Contains(stdout, "visible.go") || !strings.Contains(stderr, "PR_FILES_COVERAGE_UNVERIFIED") {
+			t.Fatalf("capped list (limit=%s) stdout=%q stderr=%q err=%v", limit, stdout, stderr, err)
+		}
+	}
+	stdout, _, err = runCommandCaptureBoth(t, false, "", srv.URL, "datacenter",
+		"pr", "files", "PROJ/demo/2", "--cursor", "41")
+	if err == nil || cerrors.AsCLIError(err).Code != "PR_FILES_CURSOR_UNAVAILABLE" || stdout != "" {
+		t.Fatalf("ignored start should fail without repeating rows, stdout=%q err=%v", stdout, err)
+	}
+	_, stderr, err = runCommandCaptureBoth(t, false, "", srv.URL, "datacenter",
+		"pr", "files", "PROJ/demo/3", "--all")
+	if err != nil || !strings.Contains(stderr, "PR_FILES_COVERAGE_UNVERIFIED") {
+		t.Fatalf("non-advancing cursor stderr=%q err=%v", stderr, err)
+	}
+
 }
 
 func TestPRThreadsAndCommentListFiltersCLI(t *testing.T) {
@@ -256,7 +304,7 @@ func TestPRThreadsAndCommentListFiltersCLI(t *testing.T) {
 
 	// comment list --actor bob --has-human-reply returns only comment 101 (bob's reply in thread 100, excluding 300).
 	stdout, _, err = runCommandCaptureBoth(t, false, "", srv.URL, "datacenter",
-		"--format", "json", "comment", "list", "--pr", "PROJ/demo/1", "--actor", "bob", "--has-human-reply")
+		"--format", "json", "comment", "list", "--pr", "PROJ/demo/1", "--actor", "bob", "--has-human-reply", "--all")
 	if err != nil {
 		t.Fatalf("comment list failed: %v", err)
 	}
@@ -462,22 +510,10 @@ func TestSkillCommandsSkipSiteConfigLoad(t *testing.T) {
 	t.Setenv("BITBUCKET_CLI_NO_CONTEXT_HINT", "1")
 
 	runNoConfig := func(args ...string) (string, error) {
-		oldOut := os.Stdout
-		r, w, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		os.Stdout = w
-		defer func() { os.Stdout = oldOut }()
-
 		cmd := NewRootCmd()
 		cmd.SetArgs(args)
-		cmd.SetErr(new(bytes.Buffer))
-		runErr := cmd.Execute()
-		_ = w.Close()
-		b, _ := io.ReadAll(r)
-		_ = r.Close()
-		return string(b), runErr
+		out, _, err := executeCaptured(t, cmd)
+		return out, err
 	}
 
 	out, err := runNoConfig("skill", "show")
@@ -510,5 +546,68 @@ func TestSkillCommandsSkipSiteConfigLoad(t *testing.T) {
 	}
 	if !strings.Contains(out, "bitbucket-cli") {
 		t.Fatalf("version unexpected output: %q", out)
+	}
+}
+
+func TestHumanReplyFilterAcrossCloudPages(t *testing.T) {
+	const path = "/2.0/repositories/ws/demo/pullrequests/1/comments"
+	identityStatus := http.StatusOK
+	identity := `{"uuid":"{alice}","nickname":"shared"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/2.0/user":
+			w.WriteHeader(identityStatus)
+			_, _ = w.Write([]byte(identity))
+		case path:
+			if r.URL.Query().Get("page") == "2" {
+				_, _ = w.Write([]byte(`{"values":[{"id":2,"parent":{"id":1},"content":{"raw":"Updated"},"user":{"uuid":"{bob}","nickname":"shared"}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"next":"http://` + r.Host + path + `?page=2","values":[{"id":1,"content":{"raw":"[[AI]](https://example.org) Check this change"},"user":{"uuid":"{alice}","nickname":"shared"}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	list := []string{"comment", "list", "--pr", "ws/demo/1", "--ai", "--has-human-reply", "--limit", "1"}
+	for _, extra := range [][]string{nil, {"--all", "--cursor", srv.URL + path + "?page=2"}} {
+		_, _, err := runCommandCaptureBoth(t, false, "", srv.URL, "cloud", append(list, extra...)...)
+		if err == nil || cerrors.AsCLIError(err).Code != "COMMENT_FILTER_REQUIRES_ALL" {
+			t.Fatalf("partial thread filter %v: %v", extra, err)
+		}
+	}
+	list = append(list, "--all")
+	out, _, err := runCommandCaptureBoth(t, false, "", srv.URL, "cloud", list...)
+	var result struct {
+		Items   []struct{ ID int }
+		HasMore bool `json:"has_more"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || len(result.Items) != 1 || result.Items[0].ID != 1 || result.HasMore {
+		t.Fatalf("cross-page result = %s, err = %v", out, err)
+	}
+
+	out, _, err = runCommandCaptureBoth(t, false, "", srv.URL, "cloud", "comment", "list", "--pr", "ws/demo/1", "--all", "--actor", "me")
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || len(result.Items) != 1 || result.Items[0].ID != 1 {
+		t.Fatalf("actor filter with shared nicknames: %s, %v", out, err)
+	}
+
+	for _, status := range []int{http.StatusForbidden, http.StatusOK} {
+		identityStatus, identity = status, `{"display_name":"Alice"}`
+		for _, command := range [][]string{list, {"pr", "threads", "ws/demo/1", "--has-human-reply"}} {
+			_, _, err := runCommandCaptureBoth(t, false, "", srv.URL, "cloud", command...)
+			if err == nil {
+				t.Fatalf("%v accepted missing identity (HTTP %d)", command, status)
+			}
+			ce := cerrors.AsCLIError(err)
+			if status == http.StatusForbidden && ce.HTTPStatus != status || status == http.StatusOK && ce.Code != "AUTH_IDENTITY_UNAVAILABLE" {
+				t.Fatalf("%v returned %v for identity HTTP %d", command, ce, status)
+			}
+		}
+		out, _, err := runCommandCaptureBoth(t, false, "", srv.URL, "cloud", "comment", "list", "--pr", "ws/demo/1")
+		if err != nil || !strings.Contains(out, `"id": 1`) || strings.Contains(out, `"is_self"`) {
+			t.Fatalf("ordinary listing with unknown identity: %s, %v", out, err)
+		}
 	}
 }
