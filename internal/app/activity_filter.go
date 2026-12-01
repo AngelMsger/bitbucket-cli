@@ -89,6 +89,26 @@ func parseClosedSince(value string) (int64, error) {
 	return seconds, nil
 }
 
+func parseUpdatedSince(value string, now time.Time) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if d, err := parseActivityDuration(value); err == nil {
+		if d <= 0 {
+			return time.Time{}, fmt.Errorf("use a positive duration (e.g. 24h, 7d) or an RFC3339 timestamp / YYYY-MM-DD UTC date")
+		}
+		return now.Add(-d).UTC(), nil
+	}
+	if t, err := parseActivityInstant(value); err == nil {
+		return t.UTC(), nil
+	}
+	return time.Time{}, fmt.Errorf("use a positive duration (e.g. 24h, 7d) or an RFC3339 timestamp / YYYY-MM-DD UTC date")
+}
+
 func parseActivityInstant(value string) (time.Time, error) {
 	value = strings.TrimSpace(value)
 	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
@@ -146,7 +166,7 @@ func filterActivities(items []apiclient.Activity, window activityWindow, actor *
 				continue
 			}
 		}
-		if actor != nil && !sameActivityUser(*actor, item.Actor) {
+		if actor != nil && !apiclient.SameUser(*actor, item.Actor) {
 			continue
 		}
 		if window.set {
@@ -177,27 +197,6 @@ func canonicalActivityKind(item apiclient.Activity) string {
 		}
 	}
 	return kind
-}
-
-func sameActivityUser(left, right apiclient.User) bool {
-	leftIDs := activityUserIDs(left)
-	for id := range activityUserIDs(right) {
-		if _, ok := leftIDs[id]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func activityUserIDs(user apiclient.User) map[string]struct{} {
-	out := make(map[string]struct{})
-	for _, value := range []string{user.AccountID, user.UUID, user.Name, user.Slug} {
-		value = strings.ToLower(strings.Trim(strings.TrimSpace(value), "{}"))
-		if value != "" {
-			out[value] = struct{}{}
-		}
-	}
-	return out
 }
 
 func sortActivitiesNewestFirst(items []apiclient.Activity) {

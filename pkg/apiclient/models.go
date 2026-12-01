@@ -11,6 +11,8 @@
 // single local call site.
 package apiclient
 
+import "time"
+
 // Flavor identifies the Bitbucket backend variant.
 type Flavor string
 
@@ -129,14 +131,24 @@ type Branch struct {
 	LastUpdated string `json:"last_updated,omitempty"`
 }
 
+// CommitStat summarizes the file and line churn of a single commit.
+type CommitStat struct {
+	FilesChanged int        `json:"files_changed"`
+	LinesAdded   int        `json:"added"`
+	LinesRemoved int        `json:"removed"`
+	Truncated    bool       `json:"truncated,omitempty"`
+	Files        []Diffstat `json:"files,omitempty"`
+}
+
 // Commit is a normalized commit.
 type Commit struct {
-	Hash    string   `json:"hash"`
-	Message string   `json:"message,omitempty"`
-	Author  string   `json:"author,omitempty"`
-	Date    string   `json:"date,omitempty"`
-	Parents []string `json:"parents,omitempty"`
-	URL     string   `json:"url,omitempty"`
+	Hash    string      `json:"hash"`
+	Message string      `json:"message,omitempty"`
+	Author  string      `json:"author,omitempty"`
+	Date    string      `json:"date,omitempty"`
+	Parents []string    `json:"parents,omitempty"`
+	URL     string      `json:"url,omitempty"`
+	Stat    *CommitStat `json:"stat,omitempty"`
 }
 
 // PRRef is the source / destination of a pull request.
@@ -170,12 +182,14 @@ type PullRequest struct {
 	Participants []Participant `json:"participants,omitempty"`
 	Repository   RepoRef       `json:"repository"`
 	URL          string        `json:"url,omitempty"`
-	CommentCount int           `json:"comment_count,omitempty"`
-	TaskCount    int           `json:"task_count,omitempty"`
-	CreatedAt    string        `json:"created_at,omitempty"`
-	UpdatedAt    string        `json:"updated_at,omitempty"`
-	ClosedAt     string        `json:"closed_at,omitempty"`
-	MergeCommit  string        `json:"merge_commit,omitempty"`
+	// CommentCount distinguishes an authoritative server-reported zero (non-nil 0)
+	// from a response that omitted the count (nil, omitted from JSON).
+	CommentCount *int   `json:"comment_count,omitempty"`
+	TaskCount    int    `json:"task_count,omitempty"`
+	CreatedAt    string `json:"created_at,omitempty"`
+	UpdatedAt    string `json:"updated_at,omitempty"`
+	ClosedAt     string `json:"closed_at,omitempty"`
+	MergeCommit  string `json:"merge_commit,omitempty"`
 	// MyVote is the authenticated user's review vote on this PR when surfaced by
 	// a listing that already includes participant state (such as `pr inbox`):
 	// "unvoted", "approved", "needs_work" (DC), or "changes_requested" (Cloud).
@@ -207,6 +221,8 @@ type Comment struct {
 	PRID      int           `json:"pr_id,omitempty"`
 	CommitID  string        `json:"commit_id,omitempty"`
 	URL       string        `json:"url,omitempty"`
+	Version   *int          `json:"version,omitempty"`
+	Edited    bool          `json:"edited"`
 	CreatedAt string        `json:"created_at,omitempty"`
 	UpdatedAt string        `json:"updated_at,omitempty"`
 	// Resolved is true when the comment's thread has been marked resolved.
@@ -216,7 +232,7 @@ type Comment struct {
 	// Task is true for actionable review tasks. DC: severity == "BLOCKER", and
 	// completing such a task is the same transition as ResolvePRComment. (Cloud
 	// tasks live on a separate endpoint and are not surfaced yet.)
-	Task bool `json:"task,omitempty"`
+	Task bool `json:"task"`
 	// Reactions are the comment's emoji reactions, one entry per emoji (Data
 	// Center; on servers before 7.7 a like reads as thumbsup). Bitbucket Cloud
 	// has no reactions, so the field is absent there.
@@ -297,14 +313,15 @@ type RepoListOpts struct {
 // PRListOpts narrows a PR listing.
 type PRListOpts struct {
 	ListOpts
-	Repo      RepoRef
-	State     string // OPEN (default) / MERGED / DECLINED / ALL
-	Author    string
-	Reviewer  string
-	FilterAll bool   // permit an explicit full-repository scan for emulated filters
-	Source    string // source branch
-	Target    string // destination branch
-	Query     string
+	Repo         RepoRef
+	State        string // OPEN (default) / MERGED / DECLINED / ALL
+	Author       string
+	Reviewer     string
+	FilterAll    bool      // permit an explicit full-repository scan for emulated filters
+	UpdatedSince time.Time // keep PRs updated at or after this instant (early-stops newest-first pages on DC)
+	Source       string    // source branch
+	Target       string    // destination branch
+	Query        string
 }
 
 // PRScope controls how much detail to fetch when getting a single PR.
@@ -383,6 +400,13 @@ type RequestChangesReq struct {
 
 // ListPRCommentsOpts narrows a PR comment listing.
 type ListPRCommentsOpts struct {
+	ListOpts
+	Repo RepoRef
+	PRID int
+}
+
+// ListPRFilesOpts narrows a PR changed-files (diffstat) listing.
+type ListPRFilesOpts struct {
 	ListOpts
 	Repo RepoRef
 	PRID int
@@ -550,10 +574,29 @@ type FileContent struct {
 type Diffstat struct {
 	Path         string `json:"path"`
 	OldPath      string `json:"old_path,omitempty"`
-	Status       string `json:"status"` // "added" | "modified" | "removed" | "renamed" | "copied"
+	Status       string `json:"status"` // "added" | "modified" | "removed" | "renamed" | "copied" | "unknown"
 	LinesAdded   int    `json:"added"`
 	LinesRemoved int    `json:"removed"`
 	Binary       bool   `json:"binary,omitempty"`
+}
+
+// PRDiffResult holds a PR diff's rendered unified-diff text alongside
+// server-reported truncation metadata (for example Data Center's JSON diff
+// `truncated: true` markers).
+type PRDiffResult struct {
+	Text           string   `json:"text"`
+	Truncated      bool     `json:"truncated"`
+	TruncatedFiles []string `json:"truncated_files,omitempty"`
+	fileDiffs      []FileDiff
+}
+
+// FileDiffs returns the parsed diff for anchor and range inspection. Text-only
+// responses are parsed on demand so printing a large patch does no extra work.
+func (r *PRDiffResult) FileDiffs() []FileDiff {
+	if r.fileDiffs != nil {
+		return r.fileDiffs
+	}
+	return parseUnifiedToFiles(r.Text)
 }
 
 // Thread is an inline review thread, grouped by file (and anchor).
@@ -587,14 +630,17 @@ type BuildStatus struct {
 }
 
 // MyReview summarizes the authenticated user's review state on a PR so a single
-// `pr status` call can answer when they last voted and whether new commits or
-// unresolved discussions appeared afterward.
+// `pr status` call can answer when they last voted, which commit they reviewed,
+// and whether new commits, edits, or nested replies appeared afterward.
 type MyReview struct {
-	Vote                  string `json:"vote"`
-	VotedAt               string `json:"voted_at,omitempty"`
-	LatestCommitAt        string `json:"latest_commit_at,omitempty"`
-	UpdatedAfterMyVote    *bool  `json:"updated_after_my_vote,omitempty"`
-	UnresolvedThreadCount *int   `json:"unresolved_thread_count,omitempty"`
+	Vote                      string `json:"vote"`
+	VotedAt                   string `json:"voted_at,omitempty"`
+	LastReviewedCommit        string `json:"last_reviewed_commit,omitempty"`
+	LatestCommitAt            string `json:"latest_commit_at,omitempty"`
+	UpdatedAfterMyVote        *bool  `json:"updated_after_my_vote,omitempty"`
+	MyThreadsRepliedAfterVote *bool  `json:"my_threads_replied_after_vote,omitempty"`
+	UnresolvedThreadCount     *int   `json:"unresolved_thread_count,omitempty"`
+	MyCommentCount            *int   `json:"my_comment_count,omitempty"`
 }
 
 // PRStatus is the aggregated "is this PR ready to merge?" view returned by
@@ -646,6 +692,7 @@ type MyPRListOpts struct {
 	Role               string
 	State              string
 	Workspace          string
-	ClosedSinceSeconds int64  // DC only: keep PRs closed within this many seconds
-	MyVote             string // optional filter on authenticated user's review vote
+	ClosedSinceSeconds int64     // DC only: keep PRs closed within this many seconds
+	UpdatedSince       time.Time // keep PRs updated at or after this instant
+	MyVote             string    // optional filter on authenticated user's review vote
 }

@@ -24,12 +24,15 @@ func newCommentCmd(s *appState) *cobra.Command {
 
 func newCommentListCmd(s *appState) *cobra.Command {
 	var (
-		prArg      string
-		limit      int
-		all        bool
-		cursor     string
-		unresolved bool
-		tasks      bool
+		prArg         string
+		limit         int
+		all           bool
+		cursor        string
+		unresolved    bool
+		tasks         bool
+		aiOnly        bool
+		actor         string
+		hasHumanReply bool
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
@@ -38,6 +41,11 @@ func newCommentListCmd(s *appState) *cobra.Command {
 			ref, id, err := resolvePRRef(prArg, apiclient.RepoRef{})
 			if err != nil {
 				return err
+			}
+			if hasHumanReply && (!all || cursor != "") {
+				return cerrors.New(cerrors.CategoryUsage, "COMMENT_FILTER_REQUIRES_ALL",
+					"--has-human-reply requires --all from the first page to identify the complete reply chain").
+					WithNextSteps("Repeat comment list with --all and omit --cursor", "bitbucket-cli pr threads "+prArg+" --has-human-reply")
 			}
 			ctx, cancel := cmdContext(s)
 			defer cancel()
@@ -55,23 +63,13 @@ func newCommentListCmd(s *appState) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if len(items) > 0 {
-				if me, uerr := client.CurrentUser(ctx); uerr == nil && me != nil {
-					apiclient.EnrichCommentsWithSelf(items, me)
+			if len(items) > 0 || hasHumanReply || strings.TrimSpace(actor) != "" {
+				me, targetActor, err := resolveCommentIdentityAndActor(ctx, client, actor, hasHumanReply)
+				if err != nil {
+					return err
 				}
-			}
-			if unresolved || tasks {
-				filtered := items[:0]
-				for _, c := range items {
-					if unresolved && c.Resolved {
-						continue
-					}
-					if tasks && !c.Task {
-						continue
-					}
-					filtered = append(filtered, c)
-				}
-				items = filtered
+				apiclient.EnrichCommentsWithSelf(items, me)
+				items = filterComments(items, unresolved, tasks, aiOnly, hasHumanReply, targetActor)
 			}
 			return s.emitList(items, info)
 		},
@@ -79,6 +77,9 @@ func newCommentListCmd(s *appState) *cobra.Command {
 	cmd.Flags().StringVar(&prArg, "pr", "", "<workspace>/<repo>/<id> or PR URL")
 	cmd.Flags().BoolVar(&unresolved, "unresolved", false, "only comments whose thread is not resolved")
 	cmd.Flags().BoolVar(&tasks, "tasks", false, "only comments that are actionable tasks")
+	cmd.Flags().BoolVar(&aiOnly, "ai", false, "only comments with AI attribution (is_ai_attributed)")
+	cmd.Flags().StringVar(&actor, "actor", "", "only comments by this user selector; use 'me' for the authenticated user")
+	cmd.Flags().BoolVar(&hasHumanReply, "has-human-reply", false, "only comments in threads containing a non-self human reply (requires --all from the first page)")
 	addListFlags(cmd, &limit, &all, &cursor)
 	_ = cmd.MarkFlagRequired("pr")
 	return cmd
@@ -181,7 +182,7 @@ func newCommentAddCmd(s *appState) *cobra.Command {
 }
 
 func newCommentUpdateCmd(s *appState) *cobra.Command {
-	var prArg, content string
+	var prArg, content, contentFile string
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "update <comment-id>",
@@ -195,6 +196,24 @@ func newCommentUpdateCmd(s *appState) *cobra.Command {
 			id, perr := strconv.Atoi(args[0])
 			if perr != nil {
 				return cerrors.Wrap(perr, cerrors.CategoryUsage, "BAD_ID", "comment ID must be numeric")
+			}
+			if cmd.Flags().Changed("content") && contentFile != "" {
+				return cerrors.New(cerrors.CategoryUsage, "BAD_COMMENT_FLAGS",
+					"--content and --content-file cannot be combined").
+					WithHint("Pass either --content or --content-file (use --content-file for exact bytes).")
+			}
+			if contentFile != "" {
+				b, err := os.ReadFile(contentFile)
+				if err != nil {
+					return cerrors.Wrap(err, cerrors.CategoryUsage, "BAD_FILE",
+						"could not read --content-file")
+				}
+				content = string(b)
+			}
+			if strings.TrimSpace(content) == "" {
+				return cerrors.New(cerrors.CategoryUsage, "COMMENT_NO_BODY",
+					"comment content must not be empty").
+					WithHint("Pass --content or --content-file.")
 			}
 			ctx, cancel := cmdContext(s)
 			defer cancel()
@@ -216,10 +235,10 @@ func newCommentUpdateCmd(s *appState) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&prArg, "pr", "", "<workspace>/<repo>/<id> or PR URL")
-	cmd.Flags().StringVar(&content, "content", "", "new content (Markdown); literal \\n \\t \\r are decoded to real newlines/tabs")
+	cmd.Flags().StringVar(&content, "content", "", "new content (Markdown); literal \\n \\t \\r are decoded to real newlines/tabs (use --content-file for exact bytes)")
+	cmd.Flags().StringVar(&contentFile, "content-file", "", "read new content from this file (sent as exact bytes, no escape decoding)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview the HTTP request without sending it")
 	_ = cmd.MarkFlagRequired("pr")
-	_ = cmd.MarkFlagRequired("content")
 	return cmd
 }
 

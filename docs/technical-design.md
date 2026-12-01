@@ -61,7 +61,7 @@ the site root):
 | List repositories | `GET /2.0/repositories/{ws}` | `GET /rest/api/1.0/projects/{key}/repos` |
 | Fork repository | `POST /2.0/repositories/{ws}/{repo}/forks`; body must include target `workspace.slug`, and same-workspace forks also need a new `name` | `POST /rest/api/1.0/projects/{key}/repos/{repo}`; optional `project.key` / `name`, with an omitted project defaulting to the caller's personal project |
 | List workspaces | `GET /2.0/workspaces` | `GET /rest/api/1.0/projects` |
-| List PRs | `GET /2.0/repositories/{ws}/{repo}/pullrequests?state=&q=`; author/reviewer selectors resolve to UUID predicates | `GET /rest/api/1.0/projects/{key}/repos/{repo}/pull-requests?state=`; author/reviewer filtering requires explicit `--all` and is applied after the repository scan |
+| List PRs | `GET /2.0/repositories/{ws}/{repo}/pullrequests?state=&q=`; author/reviewer selectors resolve to UUID predicates | `GET /rest/api/1.0/projects/{key}/repos/{repo}/pull-requests?state=`; author/reviewer filtering applies to each page with `--updated-since`, or to the full scan with `--all` |
 | Get PR | `GET .../pullrequests/{id}` | `GET .../pull-requests/{id}` |
 | Update PR metadata | `PUT .../pullrequests/{id}` accepts partial metadata; omit `reviewers` to preserve them | `PUT .../pull-requests/{id}` requires the current `version` and treats `reviewers` as a complete replacement set; the client fetches and round-trips both |
 | Request changes | `POST` / `DELETE .../pullrequests/{id}/request-changes` | `PUT .../pull-requests/{id}/participants/{userSlug}` with `NEEDS_WORK`; withdrawal reads the caller's current vote and only sets `UNAPPROVED` for a confirmed Needs Work state, otherwise returning `PR_NO_CHANGE_REQUEST`. Preview and execution share the guard and identity lookup |
@@ -335,21 +335,26 @@ so this client-side check is not an atomic compare-and-set.
 
 ### 6.2 `pr status` — parallel aggregation
 
-`pkg/apiclient/merge_check.go::GetPRStatus` uses `sync.WaitGroup`
-to fire in parallel:
+`pkg/apiclient/merge_check.go::GetPRStatus` fetches `GetPR` first (including
+`PullRequest.CommentCount *int`, distinguishing authoritative `0` from omitted),
+then uses `sync.WaitGroup` to fire in parallel:
 
-1. `GetPR` — PR details (including reviewers / state).
-2. `CheckPRMerge` — DC calls `/merge` directly; Cloud derives the
-   verdict from `PR.state`.
-3. `ListPRStatuses` — Cloud calls `/pullrequests/{id}/statuses`; DC
-   pulls `pr.toRef.commit` then queries
+1. `CheckPRMerge` — DC calls `/merge` directly; Cloud derives the verdict from
+   `PR.state`.
+2. `ListPRStatuses` — Cloud calls `/pullrequests/{id}/statuses`; DC queries
    `/rest/build-status/1.0/commits/{hash}`.
+3. `CurrentUser`, `ListPRCommits` (first page, newest first), and activities /
+   comments — on Data Center, `listDCActivitiesAndComments` decodes both the
+   activity stream and the flattened nested reply tree in one `/activities`
+   pass (zero extra requests); on Cloud, `/comments` is fetched in parallel.
 
-If any sub-request fails the response **degrades**: the corresponding
-field is left empty and the call as a whole still returns. The returned
-`PRStatus { PR, MergeCheck, Reviewers, Builds }` is a one-shot
-"PR-review readiness dashboard" — it replaces three serial calls
-(`pr get` + `/statuses` + `/merge`) for the agent.
+From these, `buildMyReview` assembles `my_review` (`vote`, `voted_at`,
+`latest_commit_at`, `last_reviewed_commit` from Data Center participant
+metadata, `my_threads_replied_after_vote` walking the full nested reply tree
+for non-self additions or edits after `voted_at`, `my_comment_count`,
+`updated_after_my_vote`, and `unresolved_thread_count`). If any sub-request
+fails, the response degrades cleanly without emitting a false `false` on
+pruning booleans.
 
 ### 6.3 `pr fetch` / `pr checkout` — dual-mode
 
@@ -373,13 +378,52 @@ sequence with stderr passed through. The PR refspec
 `READONLY_BLOCKED`, since this is the only command that mutates local
 state outside the CLI's own config. Print-only mode is always safe.
 
-### 6.4 `pr threads` — client-side regrouping
+### 6.4 `pr threads` and comment metadata
 
-No additional request. After `ListPRComments` walks pagination to
-completion, comments are regrouped in Go: keyed by `Inline.Path` plus
-top-level `ParentID`, into `Thread{File, Anchor, Comments[]}`. Inline
-threads come first (sorted by file path); general discussion lands in
-a final `Thread{File: ""}` bucket.
+After `ListPRComments` walks pagination to completion, comments are regrouped
+in Go into `Thread{File, Anchor, Comments[]}` (inline threads sorted by file
+and line, general threads last). Every `Comment` carries `parent_id`, official
+permalink `url` (synthesized on Data Center for both `/projects/{KEY}` and
+personal `/users/{slug}` repos when absent), `version *int` (preserving `0`),
+`edited`, and always-emitted `task` and `resolved` booleans alongside
+`is_self`, `is_ai_attributed`, and `author_kind`. Both `pr threads` and
+`comment list` filter via `--ai`, `--actor <user|me>`, and `--has-human-reply`.
+The human-reply filter requires a resolved caller identity. On `comment list`,
+it requires `--all` starting at the first page to recover cross-page ancestry.
+
+### 6.5 Large PRs, bounded scans, review closure, and config-free meta commands
+
+- **`pr files` pagination & `pr diff` truncation:** `ListPRFilesPage` follows
+  server-provided cursors. The Data Center PR changes endpoint can return a
+  single capped page and ignore `start`. A coverage warning directs callers
+  to the pinned Git diff when completeness is uncertain. `GetPRDiffDetail`
+  preserves response, file, hunk, segment and line truncation flags. Both
+  `pr diff` (including `--commentable`) and `pr get --scope diff` emit
+  `_notice.truncated` on stderr, even if the server omitted every file.
+- **`--updated-since` bounded early-stop:** `pr list` and `pr inbox` accept
+  `--updated-since <duration|timestamp>`. On Data Center, `order=NEWEST` allows
+  stopping pagination immediately once `updatedDate < since` (except when
+  paired with `pr inbox --closed-since`, which orders by `CLOSED_DATE`),
+  enabling bounded `--author`/`--reviewer` queries without `--all`. On Cloud,
+  `updated_on >= <RFC3339>` is pushed into BBQL `q=` alongside a client-side
+  guard.
+- **Two-phase `pr review` & exact-byte `comment update`:** `pr review` guards
+  both `source.commit` (`PR_HEAD_MOVED`) and `destination.branch` /
+  `destination.commit` (`PR_TARGET_MOVED`) in Phase 1 and before voting in
+  Phase 2, supports `withdraw-request-changes` (enforcing the confirmed Data
+  Center `NEEDS_WORK` guard in preview and execution), `unapprove`, and
+  `resolve_comments` in `--input`. Data Center resolution requests retain the
+  preflight version so a concurrent comment edit causes a conflict. The partial
+  result identifies earlier successful writes. `comment update --content-file` reads exact
+  bytes without escape decoding.
+- **`pr commits --stat`:** `GetCommitStat` aggregates Cloud `/diffstat/{hash}`
+  and Data Center commit diff metadata. With a truncated DC diff, the client
+  reconciles the inventory against `/commits/{hash}/changes`. That endpoint
+  has its own server cap, so truncated counts are lower bounds. A failed
+  reconciliation read returns an error.
+- **Config-free meta commands:** `root.go::skipConfigLoad` bypasses site
+  configuration loading for `skill`, `version`, `completion`, and `help` so
+  embedded Skill inspection works in unconfigured or restricted environments.
 
 ## 7. Output and error model
 

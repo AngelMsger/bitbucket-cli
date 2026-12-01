@@ -292,6 +292,11 @@ func (r *recordingReader) GetCommit(ctx context.Context, repo RepoRef, hash stri
 	return &Commit{}, errCannedRead
 }
 
+func (r *recordingReader) GetCommitStat(ctx context.Context, repo RepoRef, hash string) (*CommitStat, error) {
+	r.record("GetCommitStat", ctx, repo, hash)
+	return &CommitStat{}, errCannedRead
+}
+
 func (r *recordingReader) ListCommits(ctx context.Context, opt ListCommitsOpts) (ListResult[Commit], error) {
 	r.record("ListCommits", ctx, opt)
 	return ListResult[Commit]{Next: "ListCommits"}, errCannedRead
@@ -322,9 +327,19 @@ func (r *recordingReader) ListPRFiles(ctx context.Context, repo RepoRef, id int)
 	return ListResult[Diffstat]{Next: "ListPRFiles"}, errCannedRead
 }
 
+func (r *recordingReader) ListPRFilesPage(ctx context.Context, opt ListPRFilesOpts) (ListResult[Diffstat], error) {
+	r.record("ListPRFilesPage", ctx, opt)
+	return ListResult[Diffstat]{Next: "ListPRFilesPage"}, errCannedRead
+}
+
 func (r *recordingReader) GetPRDiffByPath(ctx context.Context, repo RepoRef, id int, path string) (string, error) {
 	r.record("GetPRDiffByPath", ctx, repo, id, path)
 	return "GetPRDiffByPath", errCannedRead
+}
+
+func (r *recordingReader) GetPRDiffDetail(ctx context.Context, repo RepoRef, id int, path string) (*PRDiffResult, error) {
+	r.record("GetPRDiffDetail", ctx, repo, id, path)
+	return &PRDiffResult{}, errCannedRead
 }
 
 func (r *recordingReader) GetPRFileDiffs(ctx context.Context, repo RepoRef, id int, path string) ([]FileDiff, error) {
@@ -405,13 +420,16 @@ func TestReadOnlyDelegatesEveryRead(t *testing.T) {
 			"ListBranches":       {ctx, BranchListOpts{ListOpts: page, Repo: repo, Query: "query"}},
 			"GetBranch":          {ctx, repo, "name"},
 			"GetCommit":          {ctx, repo, "hash"},
+			"GetCommitStat":      {ctx, repo, "hash"},
 			"ListCommits":        {ctx, ListCommitsOpts{ListOpts: page, Repo: repo, Branch: "branch"}},
 			"CompareCommits":     {ctx, CompareCommitsReq{ListOpts: page, Repo: repo, From: "from"}},
 			"ListFiles":          {ctx, FileListOpts{ListOpts: page, Repo: repo, Ref: "ref"}},
 			"GetFile":            {ctx, FileGetOpts{Repo: repo, Ref: "ref", Path: "path"}},
 			"Tree":               {ctx, TreeOpts{Repo: repo, Ref: "ref", Path: "path"}},
 			"ListPRFiles":        {ctx, repo, 7},
+			"ListPRFilesPage":    {ctx, ListPRFilesOpts{ListOpts: page, Repo: repo, PRID: 7}},
 			"GetPRDiffByPath":    {ctx, repo, 7, "path"},
+			"GetPRDiffDetail":    {ctx, repo, 7, "path"},
 			"GetPRFileDiffs":     {ctx, repo, 7, "path"},
 			"ListPRThreads":      {ctx, repo, 7},
 			"CheckPRMerge":       {ctx, repo, 7},

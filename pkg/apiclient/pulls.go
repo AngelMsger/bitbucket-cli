@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
 )
@@ -58,33 +59,44 @@ func (c *apiClient) ListPRs(ctx context.Context, opt PRListOpts) (ListResult[Pul
 		}
 		res := ListResult[PullRequest]{Next: cloudNextCursor(raw.Next)}
 		for _, p := range raw.Values {
-			res.Items = append(res.Items, *mapCloudPR(opt.Repo, p))
+			pr := *mapCloudPR(opt.Repo, p)
+			if !opt.UpdatedSince.IsZero() {
+				if t, ok := parseBitbucketTime(pr.UpdatedAt); ok && t.Before(opt.UpdatedSince) {
+					continue
+				}
+			}
+			res.Items = append(res.Items, pr)
 		}
 		return res, nil
 	}
 	if opt.Author != "" || opt.Reviewer != "" {
-		if !opt.FilterAll {
+		if !opt.FilterAll && opt.UpdatedSince.IsZero() {
 			sup := c.supportFor(CapPRListUserFilters)
 			example := "--author <username>"
 			if opt.Author == "" {
 				example = "--reviewer <username>"
 			}
 			return ListResult[PullRequest]{}, cerrors.New(cerrors.CategoryUsage, "PR_USER_FILTER_REQUIRES_ALL",
-				"Data Center requires --all for --author or --reviewer: "+sup.Reason).
-				WithHint("Use --all to opt into a complete scan of this repository before client-side filtering.").
-				WithNextSteps("bitbucket-cli pr list --repo <project>/<repo> " + example + " --all")
+				"Data Center requires --all or --updated-since for --author or --reviewer: "+sup.Reason).
+				WithHint("Use --updated-since (e.g. 7d) to stop early on recent history, or --all to scan the entire repository before client-side filtering.").
+				WithNextSteps(
+					"bitbucket-cli pr list --repo <project>/<repo> "+example+" --updated-since 7d",
+					"bitbucket-cli pr list --repo <project>/<repo> "+example+" --all",
+				)
 		}
-		return c.listAllDCFilteredPRs(ctx, opt)
+		if opt.FilterAll {
+			return c.listAllDCFilteredPRs(ctx, opt)
+		}
 	}
 	return c.listDCPrPage(ctx, opt)
 }
 
 func (c *apiClient) cloudPRFilter(ctx context.Context, opt PRListOpts) (string, error) {
 	if strings.TrimSpace(opt.Author) == "" && strings.TrimSpace(opt.Reviewer) == "" &&
-		opt.Source == "" && opt.Target == "" {
+		opt.Source == "" && opt.Target == "" && opt.UpdatedSince.IsZero() {
 		return opt.Query, nil
 	}
-	parts := make([]string, 0, 5)
+	parts := make([]string, 0, 6)
 	if opt.Query != "" {
 		parts = append(parts, "("+opt.Query+")")
 	}
@@ -94,6 +106,9 @@ func (c *apiClient) cloudPRFilter(ctx context.Context, opt PRListOpts) (string, 
 	}
 	if opt.Target != "" {
 		parts = append(parts, "destination.branch.name="+strconv.Quote(opt.Target))
+	}
+	if !opt.UpdatedSince.IsZero() {
+		parts = append(parts, "updated_on >= "+opt.UpdatedSince.UTC().Format(time.RFC3339))
 	}
 	for _, filter := range []struct {
 		field    string
@@ -118,26 +133,16 @@ func (c *apiClient) cloudPRFilter(ctx context.Context, opt PRListOpts) (string, 
 
 func (c *apiClient) listAllDCFilteredPRs(ctx context.Context, opt PRListOpts) (ListResult[PullRequest], error) {
 	var items []PullRequest
-	cursor := opt.Cursor
 	for {
-		pageOpt := opt
-		pageOpt.Cursor = cursor
-		pageOpt.Author = ""
-		pageOpt.Reviewer = ""
-		pageOpt.FilterAll = false
-		page, err := c.listDCPrPage(ctx, pageOpt)
+		page, err := c.listDCPrPage(ctx, opt)
 		if err != nil {
 			return ListResult[PullRequest]{}, err
 		}
-		for _, pr := range page.Items {
-			if prMatchesUsers(pr, opt.Author, opt.Reviewer) {
-				items = append(items, pr)
-			}
-		}
+		items = append(items, page.Items...)
 		if page.Next == "" {
 			return ListResult[PullRequest]{Items: items}, nil
 		}
-		cursor = page.Next
+		opt.Cursor = page.Next
 	}
 }
 
@@ -178,6 +183,11 @@ func (c *apiClient) listDCPrPage(ctx context.Context, opt PRListOpts) (ListResul
 	if opt.State != "" {
 		q.Set("state", strings.ToUpper(opt.State))
 	}
+	if !opt.UpdatedSince.IsZero() {
+		// order=NEWEST guarantees descending updatedDate order so pagination can
+		// stop safely as soon as a PR older than opt.UpdatedSince is reached.
+		q.Set("order", "NEWEST")
+	}
 	if opt.Source != "" {
 		q.Set("at", "refs/heads/"+opt.Source)
 		q.Set("direction", "OUTGOING")
@@ -192,7 +202,20 @@ func (c *apiClient) listDCPrPage(ctx context.Context, opt PRListOpts) (ListResul
 	}
 	res := ListResult[PullRequest]{Next: nextOffsetToken(raw.dcPage)}
 	for _, p := range raw.Values {
-		res.Items = append(res.Items, *mapDCPR(opt.Repo, p))
+		pr := *mapDCPR(opt.Repo, p)
+		if !opt.UpdatedSince.IsZero() {
+			t, ok := parseBitbucketTime(pr.UpdatedAt)
+			if !ok {
+				continue
+			}
+			if t.Before(opt.UpdatedSince) {
+				res.Next = ""
+				break
+			}
+		}
+		if prMatchesUsers(pr, opt.Author, opt.Reviewer) {
+			res.Items = append(res.Items, pr)
+		}
 	}
 	return res, nil
 }
@@ -221,10 +244,21 @@ func (c *apiClient) GetPR(ctx context.Context, opt GetPROpts) (*PullRequest, err
 // a JSON hunk model (common on Data Center) it is rendered back to unified-diff
 // text so the output is identical regardless of the wire format.
 func (c *apiClient) GetPRDiff(ctx context.Context, repo RepoRef, id int) (string, error) {
-	if err := checkRepoRef(repo); err != nil {
+	detail, err := c.GetPRDiffDetail(ctx, repo, id, "")
+	if err != nil {
 		return "", err
 	}
-	return c.fetchDiffText(ctx, c.prPath(repo, id)+"/diff", nil)
+	return detail.Text, nil
+}
+
+// GetPRDiffDetail returns the unified-diff text of a PR (optionally scoped to
+// one file path) together with any server-reported truncation metadata.
+func (c *apiClient) GetPRDiffDetail(ctx context.Context, repo RepoRef, id int, path string) (*PRDiffResult, error) {
+	if err := checkRepoRef(repo); err != nil {
+		return nil, err
+	}
+	endpoint, query := c.prDiffEndpoint(repo, id, path)
+	return c.fetchDiffDetail(ctx, endpoint, query, path)
 }
 
 // GetPRFileDiffs returns the structured diff model for a PR, scoped to a single
@@ -236,28 +270,34 @@ func (c *apiClient) GetPRFileDiffs(ctx context.Context, repo RepoRef, id int, pa
 		return nil, err
 	}
 	endpoint, query := c.prDiffEndpoint(repo, id, path)
-	body, ct, err := c.getDiffBody(ctx, endpoint, query)
+	body, ct, err := c.getDiffBody(ctx, endpoint, query, acceptDiffText)
 	if err != nil {
 		return nil, err
 	}
 	return parseDiff(body, ct)
 }
 
-// fetchDiffText fetches a diff endpoint and returns display-ready unified-diff
-// text, normalizing a JSON hunk model into text when needed.
-func (c *apiClient) fetchDiffText(ctx context.Context, endpoint string, query url.Values) (string, error) {
-	body, ct, err := c.getDiffBody(ctx, endpoint, query)
+// fetchDiffDetail fetches a diff endpoint and returns display-ready unified-diff
+// text along with truncation metadata when the server returned a JSON hunk model.
+func (c *apiClient) fetchDiffDetail(ctx context.Context, endpoint string, query url.Values, requestedPath string) (*PRDiffResult, error) {
+	body, ct, err := c.getDiffBody(ctx, endpoint, query, acceptDiffText)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if !isJSONDiff(ct, body) {
-		return body, nil
+		return &PRDiffResult{Text: body}, nil
 	}
-	files, perr := parseDCJSONDiff(body)
+	files, respTruncated, perr := parseDCJSONDiffDetail(body)
 	if perr != nil {
-		return "", errDiffParse(ct, body, perr)
+		return nil, errDiffParse(ct, body, perr)
 	}
-	return RenderUnifiedDiff(files), nil
+	truncated, truncatedPaths := diffTruncation(files, respTruncated, requestedPath)
+	return &PRDiffResult{
+		fileDiffs:      files,
+		Text:           RenderUnifiedDiff(files),
+		Truncated:      truncated,
+		TruncatedFiles: truncatedPaths,
+	}, nil
 }
 
 // prDiffEndpoint builds the diff endpoint (and query) for a PR, scoped to a file
@@ -385,32 +425,7 @@ func (c *apiClient) ListPRActivity(ctx context.Context, opt PRListOpts) (ListRes
 	}
 	res := ListResult[Activity]{Next: nextOffsetToken(raw.dcPage)}
 	for _, a := range raw.Values {
-		entry := Activity{
-			Kind:        strings.ToLower(a.Action),
-			Actor:       mapDCUser(a.User),
-			When:        epochToISO(a.CreatedDate),
-			PullRequest: prRef,
-		}
-		if a.Comment != nil {
-			cm := mapDCComment(prID, *a.Comment)
-			// DC hoists an inline comment's anchor onto the activity.
-			if cm.Inline == nil {
-				cm.Inline = inlineFromDCAnchor(a.CommentAnchor)
-			}
-			entry.Kind = "comment"
-			entry.Comment = &cm
-			entry.System = isDCSystemComment(a.CommentAction, a.Comment.Text)
-		}
-		switch strings.ToUpper(a.Action) {
-		case "APPROVED":
-			entry.Kind = "approval"
-			entry.Approved = true
-		case "MERGED":
-			entry.Kind = "merge"
-		case "DECLINED":
-			entry.Kind = "decline"
-		}
-		res.Items = append(res.Items, entry)
+		res.Items = append(res.Items, mapDCActivity(c.baseURL, prRef, a))
 	}
 	return res, nil
 }

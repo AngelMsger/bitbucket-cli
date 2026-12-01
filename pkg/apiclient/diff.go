@@ -46,6 +46,7 @@ type FileDiff struct {
 	NewPath   string
 	Hunks     []DiffHunk
 	Binary    bool
+	Copied    bool
 	Truncated bool
 }
 
@@ -80,14 +81,44 @@ func FindFileDiff(files []FileDiff, path string) *FileDiff {
 // silently empty model — the difference between "this PR has no diff" and "the
 // CLI could not read the diff the server sent".
 func parseDiff(body, contentType string) ([]FileDiff, error) {
+	files, _, err := parseDiffDetail(body, contentType)
+	return files, err
+}
+
+func parseDiffDetail(body, contentType string) ([]FileDiff, bool, error) {
 	if isJSONDiff(contentType, body) {
-		files, err := parseDCJSONDiff(body)
+		files, respTruncated, err := parseDCJSONDiffDetail(body)
 		if err != nil {
-			return nil, errDiffParse(contentType, body, err)
+			return nil, false, errDiffParse(contentType, body, err)
 		}
-		return files, nil
+		return files, respTruncated, nil
 	}
-	return parseUnifiedToFiles(body), nil
+	return parseUnifiedToFiles(body), false, nil
+}
+
+// diffTruncation preserves the server's response-level signal even if no file
+// has a name or the server omitted the entire file list.
+func diffTruncation(files []FileDiff, truncated bool, requestedPath string) (bool, []string) {
+	seen := make(map[string]bool)
+	var paths []string
+	for _, f := range files {
+		if !f.Truncated {
+			continue
+		}
+		truncated = true
+		path := f.NewPath
+		if path == "" {
+			path = f.OldPath
+		}
+		if path != "" && !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	if truncated && len(paths) == 0 && requestedPath != "" {
+		paths = append(paths, requestedPath)
+	}
+	return truncated, paths
 }
 
 // isJSONDiff reports whether the diff body should be decoded as Bitbucket's JSON
@@ -133,7 +164,8 @@ type dcDiff struct {
 }
 
 type dcDiffPath struct {
-	ToString string `json:"toString"`
+	ToString   string   `json:"toString"`
+	Components []string `json:"components"`
 }
 
 type dcHunk struct {
@@ -142,43 +174,61 @@ type dcHunk struct {
 	DestinationLine int         `json:"destinationLine"`
 	DestinationSpan int         `json:"destinationSpan"`
 	Segments        []dcSegment `json:"segments"`
+	Truncated       bool        `json:"truncated"`
 }
 
 type dcSegment struct {
-	Type  string       `json:"type"` // ADDED | REMOVED | CONTEXT
-	Lines []dcDiffJSON `json:"lines"`
+	Type      string       `json:"type"` // ADDED | REMOVED | CONTEXT
+	Lines     []dcDiffJSON `json:"lines"`
+	Truncated bool         `json:"truncated"`
 }
 
 type dcDiffJSON struct {
 	Source      int    `json:"source"`
 	Destination int    `json:"destination"`
 	Line        string `json:"line"`
+	Truncated   bool   `json:"truncated"`
 }
 
 // parseDCJSONDiff maps Data Center's JSON diff into FileDiffs. The segment type
 // is authoritative — it gives ADDED/REMOVED/CONTEXT directly, so the resolved
 // anchor's LineType never falls back to the historical CONTEXT guess.
 func parseDCJSONDiff(body string) ([]FileDiff, error) {
+	files, _, err := parseDCJSONDiffDetail(body)
+	return files, err
+}
+
+func parseDCJSONDiffDetail(body string) ([]FileDiff, bool, error) {
 	var resp dcDiffResponse
 	if err := json.Unmarshal([]byte(body), &resp); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	files := make([]FileDiff, 0, len(resp.Diffs))
 	for _, d := range resp.Diffs {
+		fileTruncated := d.Truncated || resp.Truncated
 		fd := FileDiff{
 			OldPath:   pathOf(d.Source),
 			NewPath:   pathOf(d.Destination),
 			Binary:    d.Binary,
-			Truncated: d.Truncated || resp.Truncated,
+			Truncated: fileTruncated,
 		}
 		for _, h := range d.Hunks {
+			if h.Truncated {
+				fd.Truncated = true
+			}
 			hunk := DiffHunk{
 				OldStart: h.SourceLine, OldCount: h.SourceSpan,
 				NewStart: h.DestinationLine, NewCount: h.DestinationSpan,
 			}
 			for _, seg := range h.Segments {
+				if seg.Truncated {
+					fd.Truncated = true
+				}
 				kind := strings.ToUpper(strings.TrimSpace(seg.Type))
 				for _, ln := range seg.Lines {
+					if ln.Truncated {
+						fd.Truncated = true
+					}
 					dl := DiffLine{Kind: kind, Text: ln.Line}
 					switch kind {
 					case "ADDED":
@@ -196,14 +246,17 @@ func parseDCJSONDiff(body string) ([]FileDiff, error) {
 		}
 		files = append(files, fd)
 	}
-	return files, nil
+	return files, resp.Truncated, nil
 }
 
 func pathOf(p *dcDiffPath) string {
 	if p == nil {
 		return ""
 	}
-	return p.ToString
+	if p.ToString != "" {
+		return p.ToString
+	}
+	return strings.Join(p.Components, "/")
 }
 
 // --- Unified-diff text -> model --------------------------------------------
@@ -234,7 +287,8 @@ func parseUnifiedToFiles(diff string) []FileDiff {
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
 			flushFile()
-			cur = &FileDiff{}
+			path := sameGitHeaderPath(strings.TrimPrefix(line, "diff --git "))
+			cur = &FileDiff{OldPath: path, NewPath: path}
 		// `---`/`+++` are file headers only outside a hunk body; once a hunk is
 		// open a leading `-`/`+` is a removed/added line (whose content may itself
 		// start with "-- "/"++ "), so let those fall through to the body cases.
@@ -260,8 +314,24 @@ func parseUnifiedToFiles(diff string) []FileDiff {
 			oldNo, newNo = parseHunkHeaderFull(line)
 			hunk = &DiffHunk{OldStart: oldNo, NewStart: newNo, Section: hunkSection(line)}
 		case hunk == nil:
-			// Header noise (index, mode, similarity, etc.) before the first hunk.
-			continue
+			if cur == nil {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(line, "rename from "):
+				cur.OldPath = unquoteGitPath(strings.TrimPrefix(line, "rename from "))
+			case strings.HasPrefix(line, "rename to "):
+				cur.NewPath = unquoteGitPath(strings.TrimPrefix(line, "rename to "))
+			case strings.HasPrefix(line, "copy from "):
+				cur.OldPath = unquoteGitPath(strings.TrimPrefix(line, "copy from "))
+				cur.Copied = true
+			case strings.HasPrefix(line, "copy to "):
+				cur.NewPath = unquoteGitPath(strings.TrimPrefix(line, "copy to "))
+			case strings.HasPrefix(line, "new file mode "):
+				cur.OldPath = ""
+			case strings.HasPrefix(line, "deleted file mode "):
+				cur.NewPath = ""
+			}
 		case line == "" || strings.HasPrefix(line, "\\"):
 			// Trailing split artifact or "\ No newline at end of file" metadata.
 			continue
@@ -302,14 +372,39 @@ func parseUnifiedFile(diff, path string) *FileDiff {
 	return fd
 }
 
+// sameGitHeaderPath extracts the common path of a metadata-only change. Git
+// leaves spaces unquoted, so the separator between identical a/ and b/ names
+// is at the midpoint. Copies and renames have their own unambiguous headers.
+func sameGitHeaderPath(pair string) string {
+	mid := len(pair) / 2
+	if mid == 0 || pair[mid] != ' ' {
+		return ""
+	}
+	old, oldOK := strings.CutPrefix(unquoteGitPath(pair[:mid]), "a/")
+	newPath, newOK := strings.CutPrefix(unquoteGitPath(pair[mid+1:]), "b/")
+	if !oldOK || !newOK || old != newPath {
+		return ""
+	}
+	return old
+}
+
+func unquoteGitPath(path string) string {
+	if strings.HasPrefix(path, `"`) {
+		if unquoted, err := strconv.Unquote(path); err == nil {
+			return unquoted
+		}
+	}
+	return path
+}
+
 // stripDiffPath removes the a/ or b/ prefix from a --- / +++ header path and
 // maps /dev/null to the empty string (added/deleted file).
 func stripDiffPath(p string) string {
-	p = strings.TrimSpace(p)
 	// Drop a trailing tab + timestamp some diff producers append.
 	if i := strings.IndexByte(p, '\t'); i >= 0 {
 		p = p[:i]
 	}
+	p = unquoteGitPath(p)
 	if p == "/dev/null" {
 		return ""
 	}

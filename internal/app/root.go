@@ -123,6 +123,9 @@ func newRootCmdWithState() (*cobra.Command, *appState) {
 			output.SetErrorPretty(state.gflags.pretty)
 			// Nudge agents that shell out without the companion Skill loaded.
 			maybeSkillHint(cmd)
+			if skipConfigLoad(cmd) {
+				return nil
+			}
 			state.gflags.setupContext = ""
 			if cmd.Name() == "set-context" && cmd.Parent().Name() == "config" && len(args) == 1 {
 				state.gflags.setupContext = args[0]
@@ -233,6 +236,19 @@ func requireSubcommand(cmd *cobra.Command) {
 func versionString() string {
 	return fmt.Sprintf("%s (commit %s, built %s)",
 		constants.Version, constants.Commit, constants.BuildTime)
+}
+
+// skipConfigLoad reports whether cmd operates only on embedded assets, local
+// skill directories, or shell metadata and must not depend on site config.
+func skipConfigLoad(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	switch topLevelName(cmd) {
+	case "skill", "version", "completion", "help", "__complete", "__completeNoDesc":
+		return true
+	}
+	return false
 }
 
 // newVersionCmd prints build metadata. It mirrors the `--version` flag.

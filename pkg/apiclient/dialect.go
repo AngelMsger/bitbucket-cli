@@ -231,6 +231,37 @@ func (c *apiClient) prStatusesPath(ref RepoRef, id int) string {
 	return c.prPath(ref, id) + "/statuses"
 }
 
+// commitDiffstatPath is the Cloud per-commit diffstat endpoint.
+func (c *apiClient) commitDiffstatPath(ref RepoRef, hash string) string {
+	return c.repoPath(ref) + "/diffstat/" + url.PathEscape(hash)
+}
+
+// commitDiffPath is the Data Center per-commit diff endpoint.
+func (c *apiClient) commitDiffPath(ref RepoRef, hash string) string {
+	return c.commitsPath(ref) + "/" + url.PathEscape(hash) + "/diff"
+}
+
+// commitChangesPath is the Data Center per-commit changed-files endpoint.
+func (c *apiClient) commitChangesPath(ref RepoRef, hash string) string {
+	return c.commitsPath(ref) + "/" + url.PathEscape(hash) + "/changes"
+}
+
+// dcCommentURL constructs the official Bitbucket Data Center web permalink for
+// a PR comment when the REST comment object omits a links block.
+func dcCommentURL(baseURL string, repo RepoRef, prID, commentID int) string {
+	base := strings.TrimRight(baseURL, "/")
+	if base == "" || repo.Workspace == "" || repo.Slug == "" || prID <= 0 || commentID <= 0 {
+		return ""
+	}
+	var repoWebPath string
+	if strings.HasPrefix(repo.Workspace, "~") {
+		repoWebPath = "/users/" + url.PathEscape(strings.TrimPrefix(repo.Workspace, "~")) + "/repos/" + url.PathEscape(repo.Slug)
+	} else {
+		repoWebPath = "/projects/" + url.PathEscape(repo.Workspace) + "/repos/" + url.PathEscape(repo.Slug)
+	}
+	return base + repoWebPath + "/pull-requests/" + strconv.Itoa(prID) + "/overview?commentId=" + strconv.Itoa(commentID)
+}
+
 // escapePath URL-escapes a path's segments but preserves "/" separators so
 // nested paths still resolve. (`url.PathEscape("a/b")` returns "a%2Fb", which
 // the Bitbucket source endpoints reject as a single segment.)

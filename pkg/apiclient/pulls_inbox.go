@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
 )
@@ -66,9 +67,13 @@ func (c *apiClient) dcListDashboardPRs(ctx context.Context, opt MyPRListOpts, ro
 	if state != "ALL" {
 		q.Set("state", state)
 	}
+	earlyStopOnUpdated := false
 	if opt.ClosedSinceSeconds > 0 {
 		q.Set("closedSince", strconv.FormatInt(opt.ClosedSinceSeconds, 10))
 		q.Set("order", "CLOSED_DATE")
+	} else if !opt.UpdatedSince.IsZero() {
+		q.Set("order", "NEWEST")
+		earlyStopOnUpdated = true
 	}
 	var raw dcPRList
 	username, err := c.getJSONWithHeader(ctx, "/rest/api/1.0/dashboard/pull-requests", q, "X-AUSERNAME", &raw)
@@ -97,6 +102,19 @@ func (c *apiClient) dcListDashboardPRs(ctx context.Context, opt MyPRListOpts, ro
 			Slug:      p.ToRef.Repository.Slug,
 		}
 		pr := *mapDCPR(repo, p)
+		if !opt.UpdatedSince.IsZero() {
+			t, ok := parseBitbucketTime(pr.UpdatedAt)
+			if !ok {
+				continue
+			}
+			if t.Before(opt.UpdatedSince) {
+				if earlyStopOnUpdated {
+					out.Next = ""
+					break
+				}
+				continue
+			}
+		}
 		if me != nil {
 			pr.MyVote, _, _ = resolveUserVote(&pr, me)
 		}
@@ -133,6 +151,11 @@ func (c *apiClient) cloudListMyPRs(ctx context.Context, opt MyPRListOpts, role, 
 			"could not derive the current user's identifier from the /user response")
 	}
 
+	updatedClause := ""
+	if !opt.UpdatedSince.IsZero() {
+		updatedClause = "updated_on >= " + opt.UpdatedSince.UTC().Format(time.RFC3339)
+	}
+
 	if role == "AUTHOR" {
 		q := url.Values{}
 		addCloudStateParams(q, state)
@@ -140,6 +163,9 @@ func (c *apiClient) cloudListMyPRs(ctx context.Context, opt MyPRListOpts, role, 
 		// Ask Cloud to include participant vote records on the list response so
 		// my_vote is populated without per-PR GETs.
 		q.Set("fields", "+values.participants")
+		if updatedClause != "" {
+			q.Set("q", updatedClause)
+		}
 		path := c.apiBase() + "/pullrequests/" + url.PathEscape(selector)
 		if cloudFollowURL(opt.Cursor) {
 			path = opt.Cursor
@@ -152,6 +178,11 @@ func (c *apiClient) cloudListMyPRs(ctx context.Context, opt MyPRListOpts, role, 
 		res := ListResult[PullRequest]{Next: cloudNextCursor(raw.Next)}
 		for _, p := range raw.Values {
 			pr := *mapCloudPR(repoFromCloudPR(p), p)
+			if !opt.UpdatedSince.IsZero() {
+				if t, ok := parseBitbucketTime(pr.UpdatedAt); ok && t.Before(opt.UpdatedSince) {
+					continue
+				}
+			}
 			pr.MyVote, _, _ = resolveUserVote(&pr, me)
 			if myVote != "" && !voteMatchesFilter(pr.MyVote, myVote) {
 				continue
@@ -188,6 +219,9 @@ func (c *apiClient) cloudListMyPRs(ctx context.Context, opt MyPRListOpts, role, 
 	if state != "ALL" {
 		qFilter = qFilter + ` AND state="` + state + `"`
 	}
+	if updatedClause != "" {
+		qFilter = qFilter + " AND " + updatedClause
+	}
 
 	var aggregated []PullRequest
 	repoCursor := ""
@@ -206,6 +240,11 @@ func (c *apiClient) cloudListMyPRs(ctx context.Context, opt MyPRListOpts, role, 
 				return ListResult[PullRequest]{}, err
 			}
 			for _, pr := range prs {
+				if !opt.UpdatedSince.IsZero() {
+					if t, ok := parseBitbucketTime(pr.UpdatedAt); ok && t.Before(opt.UpdatedSince) {
+						continue
+					}
+				}
 				pr.MyVote, _, _ = resolveUserVote(&pr, me)
 				if myVote != "" && !voteMatchesFilter(pr.MyVote, myVote) {
 					continue

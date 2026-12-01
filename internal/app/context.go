@@ -12,6 +12,7 @@ import (
 	"github.com/angelmsger/bitbucket-cli/internal/auth"
 	"github.com/angelmsger/bitbucket-cli/internal/config"
 	"github.com/angelmsger/bitbucket-cli/pkg/apiclient"
+	"github.com/angelmsger/bitbucket-cli/pkg/constants"
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
 )
 
@@ -137,10 +138,22 @@ func (s *appState) readOnly() bool {
 	return s.cfg().Defaults.ReadOnly && !s.gflags.allowWrites
 }
 
+// outputFormat returns the configured output format, falling back safely to
+// flags or the built-in default when a command skipped site config loading.
+func (s *appState) outputFormat() string {
+	if s.resolved != nil {
+		return s.resolved.Config.Defaults.Format
+	}
+	if s.gflags.format != "" {
+		return s.gflags.format
+	}
+	return constants.DefaultFormat
+}
+
 // emit writes a successful result to stdout in the configured format.
 func (s *appState) emit(v any) error {
 	return output.Emit(v, output.Options{
-		Format: s.cfg().Defaults.Format,
+		Format: s.outputFormat(),
 		Fields: s.fieldList(),
 		Writer: os.Stdout,
 		Pretty: s.gflags.pretty,
@@ -151,7 +164,7 @@ func (s *appState) emit(v any) error {
 // has_more} envelope in the configured format.
 func (s *appState) emitList(items any, info pageInfo) error {
 	return output.EmitList(items, info.Next, info.HasMore, output.Options{
-		Format: s.cfg().Defaults.Format,
+		Format: s.outputFormat(),
 		Fields: s.fieldList(),
 		Writer: os.Stdout,
 		Pretty: s.gflags.pretty,

@@ -65,10 +65,15 @@ func isChangeRequestVote(v string) bool {
 	return v == VoteNeedsWork || v == VoteChangesRequested
 }
 
-// userMatchesUser reports whether two User records refer to the same Bitbucket
+// HasIdentity reports whether the user carries an identifier used for account matching.
+func (u User) HasIdentity() bool {
+	return normID(u.AccountID) != "" || normID(u.UUID) != "" || normID(u.Slug) != "" || normID(u.Name) != ""
+}
+
+// SameUser reports whether two User records refer to the same Bitbucket
 // account by comparing stable identifiers (AccountID, UUID, Slug, Name). Empty
 // identifiers never match.
-func userMatchesUser(a, b User) bool {
+func SameUser(a, b User) bool {
 	if idA, idB := normID(a.AccountID), normID(b.AccountID); idA != "" && idB != "" {
 		return idA == idB
 	}
@@ -130,7 +135,7 @@ func resolveUserVote(pr *PullRequest, me *User) (vote, participatedAt, lastRevie
 	vote = VoteUnvoted
 	inspect := func(group []Participant) {
 		for _, p := range group {
-			if !userMatchesUser(p.User, *me) {
+			if !SameUser(p.User, *me) {
 				continue
 			}
 			pv := participantVote(p)
@@ -188,14 +193,14 @@ func IsAIAttributedText(content string) bool {
 }
 
 // EnrichCommentsWithSelf stamps the read-only IsSelf field on every comment in
-// place when me is non-nil. When me is nil (identity unavailable), IsSelf is
-// left nil so it is omitted from serialized JSON.
+// place when both accounts can be identified.
 func EnrichCommentsWithSelf(comments []Comment, me *User) {
-	if me == nil {
-		return
-	}
 	for i := range comments {
-		self := userMatchesUser(comments[i].Author, *me)
+		if me == nil || !me.HasIdentity() || !comments[i].Author.HasIdentity() {
+			comments[i].IsSelf = nil
+			continue
+		}
+		self := SameUser(comments[i].Author, *me)
 		comments[i].IsSelf = &self
 	}
 }

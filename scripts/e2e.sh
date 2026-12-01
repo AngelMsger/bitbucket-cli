@@ -504,6 +504,12 @@ cat >"$REVIEW_BAD" <<'EOF'
 EOF
 assert_err_contains "pr review invalid inline aborts before writes" "INLINE_LINE_NOT_IN_DIFF" \
                                                      "${RO_ENV[@]}" "${CLI[@]}" --allow-writes pr review PROJ/demo/2 --verdict approve --input "$REVIEW_BAD"
+assert_err_contains "pr review stale target branch -> PR_TARGET_MOVED" "PR_TARGET_MOVED" \
+                                                     "${RO_ENV[@]}" "${CLI[@]}" --allow-writes pr review PROJ/demo/2 --verdict approve --expected-destination-branch dev --input "$REVIEW_IN"
+assert_contains     "read-only pr review withdraw-request-changes preview on NEEDS_WORK" '"status": "UNAPPROVED"' \
+                                                     "${RO_ENV[@]}" "${CLI[@]}" pr review PROJ/demo/3 --verdict withdraw-request-changes --dry-run
+assert_err_contains "read-only pr review withdraw-request-changes rejects APPROVED" "PR_NO_CHANGE_REQUEST" \
+                                                     "${RO_ENV[@]}" "${CLI[@]}" pr review PROJ/demo/4 --verdict withdraw-request-changes --dry-run
 if [[ -s "$WRITE_LOG" ]]; then
   fail "read-only and pre-validated aborts sent no write request (server saw: $(tr '\n' ';' <"$WRITE_LOG"))"
 else
@@ -521,6 +527,125 @@ if grep -qx "POST /rest/api/1.0/projects/PROJ/repos/demo/pull-requests/1/approve
 else
   fail "write log records --allow-writes requests"
 fi
+
+echo "==> review-loop & feedback-loop checks (B1-B7)"
+# B1: pr status nested reply after vote, last_reviewed_commit, my_comment_count, and explicit comment_count: 0.
+ST5_OUT="$("${CLI[@]}" pr status PROJ/demo/5 --format json 2>/dev/null)"
+if jq -e '.pr.comment_count == 0
+  and .my_review.last_reviewed_commit == "bbbb222"
+  and .my_review.my_threads_replied_after_vote == true
+  and .my_review.updated_after_my_vote == true
+  and .my_review.my_comment_count == 1' >/dev/null <<<"$ST5_OUT"; then
+  pass "B1 pr status exposes nested reply, last_reviewed_commit, my_comment_count, and comment_count=0"
+else
+  fail "B1 pr status signals"; printf '%s\n' "$ST5_OUT" | head -20
+fi
+
+# B2: pr files non-contiguous cursor pagination (--cursor, --all, NDJSON _notice.pagination) and pr diff truncation _notice.
+PF_STDERR="$(mktemp)"
+PF_STDOUT="$("${CLI[@]}" pr files PROJ/demo/5 --format ndjson 2>"$PF_STDERR")"
+if [[ "$PF_STDOUT" == *"src/alpha.go"* && "$PF_STDOUT" != *"src/beta.go"* && "$(cat "$PF_STDERR")" == *'"next":"37"'* ]]; then
+  pass "B2 pr files NDJSON emits non-contiguous cursor 37 on stderr"
+else
+  fail "B2 pr files NDJSON pagination"; printf 'out=%s\nerr=%s\n' "$PF_STDOUT" "$(cat "$PF_STDERR")"
+fi
+rm -f "$PF_STDERR"
+assert_contains     "B2 pr files --cursor 37 reads page 2"  "src/beta.go" \
+                                                            "${CLI[@]}" pr files PROJ/demo/5 --cursor 37
+assert_contains     "B2 pr files --all collects both pages" "src/beta.go" \
+                                                            "${CLI[@]}" pr files PROJ/demo/5 --all
+# A DC server with the documented one-page /changes behavior can truncate
+# below the request limit and ignore start. --all must keep this visible.
+PF_STDERR="$(mktemp)"
+PF_STDOUT="$("${CLI[@]}" pr files PROJ/demo/1 --all 2>"$PF_STDERR")"
+if [[ "$PF_STDOUT" == *"src/server.go"* ]] && jq -se 'any(.[]; ._notice.warning.code == "PR_FILES_COVERAGE_UNVERIFIED")' "$PF_STDERR" >/dev/null; then
+  pass "pr files warns when the DC endpoint cannot verify complete coverage"
+else
+  fail "pr files one-page DC coverage"; cat "$PF_STDERR"
+fi
+rm -f "$PF_STDERR"
+assert_err_contains "pr files rejects ignored DC cursor" "PR_FILES_CURSOR_UNAVAILABLE" \
+                    "${CLI[@]}" pr files PROJ/demo/1 --cursor 37
+DIFF_STDERR="$(mktemp)"
+DIFF_STDOUT="$("${CLI[@]}" pr diff PROJ/demo/5 2>"$DIFF_STDERR")"
+if [[ "$DIFF_STDOUT" == *"+package alpha"* && "$DIFF_STDOUT" != *"_notice"* && "$(cat "$DIFF_STDERR")" == *'"truncated":true'* && "$(cat "$DIFF_STDERR")" == *'"src/alpha.go"'* ]]; then
+  pass "B2 pr diff emits clean diff on stdout and truncated_files _notice on stderr"
+else
+  fail "B2 pr diff truncation notice"; printf 'out=%s\nerr=%s\n' "$DIFF_STDOUT" "$(cat "$DIFF_STDERR")"
+fi
+rm -f "$DIFF_STDERR"
+
+# B3: pr threads / comment list --ai --has-human-reply + parent_id, url, version, edited, task, resolved.
+TH5_OUT="$("${CLI[@]}" pr threads PROJ/demo/5 --ai --has-human-reply --format json 2>/dev/null)"
+if jq -e '(.items | length) == 1
+  and .items[0].comments[0].id == 9500
+  and .items[0].comments[0].edited == true
+  and .items[0].comments[0].version == 1
+  and .items[0].comments[0].task == true
+  and .items[0].comments[0].resolved == false
+  and (.items[0].comments[0].url | endswith("/pull-requests/5/overview?commentId=9500"))
+  and .items[0].comments[1].id == 9501
+  and .items[0].comments[1].parent_id == 9500
+  and .items[0].comments[1].version == 0
+  and .items[0].comments[1].edited == false
+  and .items[0].comments[1].task == false' >/dev/null <<<"$TH5_OUT"; then
+  pass "B3 pr threads --ai --has-human-reply exposes parent_id, url, version, edited, task, resolved"
+else
+  fail "B3 pr threads metadata"; printf '%s\n' "$TH5_OUT" | head -20
+fi
+assert_contains     "B3 comment list --ai --has-human-reply" '"id": 9500' \
+                                                            "${CLI[@]}" comment list --pr PROJ/demo/5 --ai --has-human-reply --all
+
+# B4: pr list --author bob --state MERGED --updated-since 7d stops early without --all.
+B4_OUT="$("${CLI[@]}" pr list --repo PROJ/demo --author bob --state MERGED --updated-since 7d --format json 2>/dev/null)"
+if jq -e '(.items | length) == 1 and .items[0].id == 20 and .has_more == false' >/dev/null <<<"$B4_OUT"; then
+  pass "B4 pr list --author --state MERGED --updated-since early-stops without --all"
+else
+  fail "B4 pr list --updated-since"; printf '%s\n' "$B4_OUT" | head -20
+fi
+
+# B5: comment update --content-file preserves exact bytes (literal \n and \\) without escape decoding,
+# and pr review --verdict withdraw-request-changes + resolve_comments executes cleanly.
+CF_IN="$(mktemp)"
+printf '%s\n' 'Keep literal \n and \\ inside `code`.' >"$CF_IN"
+CU_OUT="$("${CLI[@]}" comment update 9500 --pr PROJ/demo/5 --content-file "$CF_IN" --format json 2>/dev/null)"
+if jq -e '.content == "Keep literal \\n and \\\\ inside `code`.\n"' >/dev/null <<<"$CU_OUT"; then
+  pass "B5 comment update --content-file preserves literal escapes and backticks"
+else
+  fail "B5 comment update --content-file"; printf '%s\n' "$CU_OUT"
+fi
+rm -f "$CF_IN"
+WITHDRAW_IN="$(mktemp)"
+cat >"$WITHDRAW_IN" <<'EOF'
+{"verdict":"withdraw-request-changes","expected_source_commit":"bbbb222","expected_destination_branch":"main","resolve_comments":[9500],"comments":[{"reply_to":9500,"content":"[[AI]](https://angelmsger.github.io/bitbucket-cli/) Verified fix; withdrawing."}]}
+EOF
+WD_OUT="$("${CLI[@]}" pr review PROJ/demo/5 --input "$WITHDRAW_IN" --format json 2>/dev/null)"
+if jq -e '.vote_applied == true and (.posted_comments | length) == 1 and (.resolved_comments | length) == 1' >/dev/null <<<"$WD_OUT"; then
+  pass "B5 pr review withdraw-request-changes + resolve_comments succeeds"
+else
+  fail "B5 pr review withdraw-request-changes"; printf '%s\n' "$WD_OUT"
+fi
+rm -f "$WITHDRAW_IN"
+
+# B6: pr commits --stat attaches per-commit file counts and line churn.
+CS_OUT="$("${CLI[@]}" pr commits PROJ/demo/1 --stat --format json 2>/dev/null)"
+if jq -e '.items[0].stat.files_changed == 1 and .items[0].stat.added == 2 and .items[0].stat.removed == 1' >/dev/null <<<"$CS_OUT"; then
+  pass "B6 pr commits --stat emits per-commit churn"
+else
+  fail "B6 pr commits --stat"; printf '%s\n' "$CS_OUT"
+fi
+
+# B7: skill show / status / path succeed with broken/missing site config and unknown BITBUCKET_CONTEXT.
+BROKEN_HOME="$(mktemp -d)"
+mkdir -p "$BROKEN_HOME/.angelmsger/bitbucket"
+printf ':::bad yaml::: [' >"$BROKEN_HOME/.angelmsger/bitbucket/config.yaml"
+assert_contains     "B7 skill show works without valid site config" "version: 0.22.0" \
+                                                            env HOME="$BROKEN_HOME" BITBUCKET_CONTEXT=nonexistent BITBUCKET_CLI_NO_SKILL_HINT=1 "$BIN" skill show
+assert_contains     "B7 skill status works without valid site config" '"embedded_version": "v0.22.0"' \
+                                                            env HOME="$BROKEN_HOME" BITBUCKET_CONTEXT=nonexistent BITBUCKET_CLI_NO_SKILL_HINT=1 "$BIN" skill status
+assert_contains     "B7 skill path works without valid site config" '"status":' \
+                                                            env HOME="$BROKEN_HOME" BITBUCKET_CONTEXT=nonexistent BITBUCKET_CLI_NO_SKILL_HINT=1 "$BIN" skill path
+rm -rf "$BROKEN_HOME"
 
 echo "==> multi-context checks"
 TMPCFG2="$(mktemp -d)"
