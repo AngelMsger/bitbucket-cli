@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"github.com/angelmsger/agent-cli-kit/credstore"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +14,6 @@ import (
 
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
 	"github.com/spf13/cobra"
-	"github.com/zalando/go-keyring"
 )
 
 // runCommandCaptureBoth runs the full root CLI while capturing os.Stdout and
@@ -21,7 +21,7 @@ import (
 // diff bytes, skill output) can be asserted directly.
 func runCommandCaptureBoth(t *testing.T, readOnly bool, stdin, baseURL, flavor string, extraArgs ...string) (string, string, error) {
 	t.Helper()
-	keyring.MockInit()
+	credstore.MockInit()
 	t.Setenv("BITBUCKET_TOKEN", "test-pat")
 	t.Setenv("BITBUCKET_PERSONAL_ACCESS_TOKEN", "")
 	t.Setenv("BITBUCKET_USERNAME", "")
@@ -492,7 +492,7 @@ func TestPRCommitsStatCLI(t *testing.T) {
 }
 
 func TestSkillCommandsSkipSiteConfigLoad(t *testing.T) {
-	keyring.MockInit()
+	credstore.MockInit()
 	// Point HOME to a directory containing a syntactically broken config.yaml and
 	// set an unknown BITBUCKET_CONTEXT to prove skill/version never load site config.
 	home := t.TempDir()

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-20
+
 ### Added
 
 - `pr status` extends `my_review` with `last_reviewed_commit` (Data Center
@@ -49,6 +51,10 @@
 
 ### Fixed
 
+- Upgrade `agent-cli-kit` to `v0.10.0` so Linux and Unix environments without a
+  Freedesktop Secret Service daemon or collection automatically fall back to the
+  `0600` credentials file instead of failing `auth login` with
+  `CREDENTIAL_SAVE_FAILED` (without spawning `dbus-launch`).
 - `skill show`, `skill status`, `skill path`, `skill install`, `skill uninstall`,
   `version`, and `completion` now skip site configuration loading so embedded
   Skill inspection works cleanly in unconfigured or restricted environments.
@@ -1343,7 +1349,8 @@ PR-centric MVP supporting Bitbucket Cloud (REST 2.0) and Data Center (REST
 subtrees; layered configuration with keychain-backed auth; structured error
 model; and an embedded companion Skill.
 
-[Unreleased]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.29.0...v0.30.0
