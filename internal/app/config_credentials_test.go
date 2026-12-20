@@ -2,11 +2,11 @@ package app
 
 import (
 	"errors"
+	"github.com/angelmsger/agent-cli-kit/credstore"
 	"testing"
 
 	"github.com/angelmsger/bitbucket-cli/internal/auth"
 	"github.com/angelmsger/bitbucket-cli/internal/config"
-	"github.com/zalando/go-keyring"
 )
 
 // A stored secret is keyed by the server's host and the scheme, so a team
@@ -63,7 +63,7 @@ func TestConfigInitKeepsTheCredentialWhenTheURLChangesOnTheSameHost(t *testing.T
 		{"deployment path", "https://bitbucket.example.test", "https://bitbucket.example.test/deploy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			keyring.MockInit()
+			credstore.MockInit()
 			s, _, _ := loginStateForTest(t)
 			before := personalContext("default", tc.before, config.SchemePAT)
 			saveSecret(t, s, before, "previous-token")
@@ -108,7 +108,7 @@ func TestConfigInitForgetsOnlyCredentialsNoContextUses(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			keyring.MockInit()
+			credstore.MockInit()
 			s, _, _ := loginStateForTest(t)
 			saveSecret(t, s, old, "old-secret")
 			existing := config.File{CurrentContext: "default", Contexts: []config.NamedContext{old}}
@@ -136,7 +136,7 @@ func TestConfigInitForgetsOnlyCredentialsNoContextUses(t *testing.T) {
 }
 
 func TestDeleteContextKeepsACredentialAnotherContextUses(t *testing.T) {
-	keyring.MockInit()
+	credstore.MockInit()
 	s, _, _ := loginStateForTest(t)
 	file := config.File{CurrentContext: "default", Contexts: []config.NamedContext{
 		personalContext("default", "https://bitbucket.example.test/deploy/", config.SchemePAT),
@@ -181,7 +181,7 @@ func TestDeleteContextKeepsACredentialAnotherContextUses(t *testing.T) {
 // Cleanup has to address the same account: a fixed default would delete the
 // access token of another context and leave the real secret behind.
 func TestDeleteContextResolvesTheSchemeOfAContextWithoutOne(t *testing.T) {
-	keyring.MockInit()
+	credstore.MockInit()
 	s, _, _ := loginStateForTest(t)
 	const cloud = "https://api.bitbucket.org"
 	file := config.File{CurrentContext: "token", Contexts: []config.NamedContext{

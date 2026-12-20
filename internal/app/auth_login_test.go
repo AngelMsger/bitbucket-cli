@@ -14,7 +14,6 @@ import (
 	"github.com/angelmsger/bitbucket-cli/internal/auth"
 	"github.com/angelmsger/bitbucket-cli/internal/config"
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
-	"github.com/zalando/go-keyring"
 )
 
 func loginStateForTest(t *testing.T) (*appState, config.Config, auth.Credential) {
@@ -25,7 +24,7 @@ func loginStateForTest(t *testing.T) (*appState, config.Config, auth.Credential)
 }
 
 func TestPersonalLoginSurvivesFreshConfigLoad(t *testing.T) {
-	keyring.MockInit()
+	credstore.MockInit()
 	s, cfg, cred := loginStateForTest(t)
 	services := s.loginServices()
 	services.Verify = func(config.Config, auth.Credential) error { return nil }
@@ -169,7 +168,7 @@ func TestVerifyLoginRejectsAnonymousResponses(t *testing.T) {
 }
 
 func TestEquivalentURLLoginKeepsCredentialKeyAfterReload(t *testing.T) {
-	keyring.MockInit()
+	credstore.MockInit()
 	s, cfg, cred := loginStateForTest(t)
 	before := config.NamedContext{Name: "team", BaseURL: cfg.BaseURL, Auth: config.AuthConfig{Scheme: "basic"}}
 	if err := config.WriteFile(s.cfgDir, config.File{CurrentContext: "team", Contexts: []config.NamedContext{before}}); err != nil {
@@ -221,7 +220,7 @@ func TestCredentialStorageFailurePreservesPartialOutcome(t *testing.T) {
 }
 
 func TestLogoutRetainsStoreRecovery(t *testing.T) {
-	keyring.MockInit()
+	credstore.MockInit()
 	s, _, _ := loginStateForTest(t)
 	// A directory at the credential-file path forces a read error without
 	// accessing host credentials.
