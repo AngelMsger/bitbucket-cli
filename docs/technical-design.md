@@ -401,6 +401,10 @@ it requires `--all` starting at the first page to recover cross-page ancestry.
   preserves response, file, hunk, segment and line truncation flags. Both
   `pr diff` (including `--commentable`) and `pr get --scope diff` emit
   `_notice.truncated` on stderr, even if the server omitted every file.
+  Recovery commands quote each PR reference and path for POSIX shells.
+  The structured parser and raw display path reject unrecognized nonempty
+  text or unrelated JSON with `DIFF_PARSE_FAILED`. A truncated response
+  may omit the file list. Empty text and an empty `diffs` array remain valid.
 - **`--updated-since` bounded early-stop:** `pr list` and `pr inbox` accept
   `--updated-since <duration|timestamp>`. On Data Center, `order=NEWEST` allows
   stopping pagination immediately once `updatedDate < since` (except when
@@ -413,12 +417,17 @@ it requires `--all` starting at the first page to recover cross-page ancestry.
   `destination.commit` (`PR_TARGET_MOVED`) in Phase 1 and before voting in
   Phase 2, supports `withdraw-request-changes` (enforcing the confirmed Data
   Center `NEEDS_WORK` guard in preview and execution), `unapprove`, and
-  `resolve_comments` in `--input`. Data Center resolution requests retain the
-  preflight version so a concurrent comment edit causes a conflict. The partial
+  `resolve_comments` in `--input`. Data Center comment updates, resolutions,
+  reopens and deletions share a read-only check for a non-negative version.
+  An explicit zero is valid. A missing, null or negative version returns
+  `COMMENT_VERSION_MISSING` before the first review write. Resolution requests
+  retain the preflight version so a concurrent comment edit causes a conflict. The partial
   result identifies earlier successful writes. `comment update --content-file` reads exact
   bytes without escape decoding.
 - **`pr commits --stat`:** `GetCommitStat` aggregates Cloud `/diffstat/{hash}`
-  and Data Center commit diff metadata. With a truncated DC diff, the client
+  and Data Center commit diff metadata. A login page returned with HTTP 200
+  fails diff parsing before the client can report zero churn.
+  With a truncated DC diff, the client
   reconciles the inventory against `/commits/{hash}/changes`. That endpoint
   has its own server cap, so truncated counts are lower bounds. A failed
   reconciliation read returns an error.

@@ -646,13 +646,6 @@ type dcComment struct {
 	Properties json.RawMessage `json:"properties"`
 }
 
-func (c dcComment) versionValue() int {
-	if c.Version == nil {
-		return 0
-	}
-	return *c.Version
-}
-
 // dcCommentProperties is the reaction part of a comment's properties, as
 // Data Center 7.17 returns it on both the activities stream and a single
 // comment GET:

@@ -171,6 +171,21 @@ func (c *apiClient) UpdatePRComment(ctx context.Context, req UpdatePRCommentReq)
 	return &cm, nil
 }
 
+// dcCommentForWrite is shared by previews and live writes. Zero is a valid
+// initial version only when the server actually supplied it.
+func (c *apiClient) dcCommentForWrite(ctx context.Context, path string, id int) (*dcComment, error) {
+	var current dcComment
+	if err := c.getJSON(ctx, path, nil, &current); err != nil {
+		return nil, err
+	}
+	if current.Version == nil || *current.Version < 0 {
+		return nil, cerrors.Newf(cerrors.CategoryParse, "COMMENT_VERSION_MISSING",
+			"Data Center returned no usable version for comment %d", id).
+			WithHint("Check that the comment endpoint returns a non-negative version before retrying.")
+	}
+	return &current, nil
+}
+
 // buildUpdatePRComment assembles the HTTP call for editing a PR comment.
 // On Data Center it performs a read-only GET to learn the current version
 // (the GET is safe under --dry-run).
@@ -187,17 +202,14 @@ func (c *apiClient) buildUpdatePRComment(ctx context.Context, req UpdatePRCommen
 		payload = map[string]any{"content": map[string]string{"raw": req.Content}}
 		return
 	}
-	// DC requires fetching the current version first; reuse current.Text so
-	// pre-existing unquoted @mentions in untouched text do not block partial edits.
-	var current dcComment
-	if gerr := c.getJSON(ctx, path, nil, &current); gerr != nil {
-		err = gerr
+	current, err := c.dcCommentForWrite(ctx, path, req.ID)
+	if err != nil {
 		return
 	}
 	if merr := validateMarkdownMentions(c.flavor, req.Repo, req.Content, current.Text); merr != nil {
 		return "", "", nil, merr
 	}
-	payload = map[string]any{"text": req.Content, "version": current.versionValue()}
+	payload = map[string]any{"text": req.Content, "version": *current.Version}
 	return
 }
 
@@ -260,12 +272,11 @@ func (c *apiClient) buildResolvePRComment(ctx context.Context, req ResolvePRComm
 	if !req.Resolve {
 		state = "OPEN"
 	}
-	var current dcComment
-	if gerr := c.getJSON(ctx, path, nil, &current); gerr != nil {
-		err = gerr
+	current, err := c.dcCommentForWrite(ctx, path, req.ID)
+	if err != nil {
 		return
 	}
-	payload = map[string]any{"state": state, "version": current.versionValue()}
+	payload = map[string]any{"state": state, "version": *current.Version}
 	return
 }
 
@@ -302,11 +313,10 @@ func (c *apiClient) buildDeletePRComment(ctx context.Context, req DeletePRCommen
 	if c.flavor == FlavorCloud {
 		return
 	}
-	var current dcComment
-	if gerr := c.getJSON(ctx, path, nil, &current); gerr != nil {
-		err = gerr
+	current, err := c.dcCommentForWrite(ctx, path, req.ID)
+	if err != nil {
 		return
 	}
-	path += "?version=" + strconv.Itoa(current.versionValue())
+	path += "?version=" + strconv.Itoa(*current.Version)
 	return
 }

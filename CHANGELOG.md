@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-21
+
+### Fixed
+
+- Upgrade `agent-cli-kit` to `v0.10.1`. A headless session sharing a config
+  directory now reports incomplete replacement or logout for credentials
+  recorded in an unavailable keychain. Fresh headless accounts still use
+  the file fallback without launching D-Bus. Unix file replacement restores
+  mode `0600`. Secret Service providers can expose `login` without `ReadAlias`,
+  and malformed collection lists cause a storage error.
+- Data Center comment edits, resolutions, reopens and deletions require
+  a version from the server. A missing or invalid version stops composite
+  review preflight before any comment or vote. Explicit zero remains valid.
+- Reject login pages and other unrecognized diff responses with
+  `DIFF_PARSE_FAILED`. Keep empty diffs and metadata-only changes valid.
+  Parse errors omit response bodies.
+- Quote PR references and paths in POSIX shell recovery commands after
+  truncated diffs or incomplete file listings. The embedded Skill is now
+  version 0.22.2.
+
 ## [0.33.0] - 2026-12-21
 
 ### Added
@@ -1379,7 +1399,8 @@ PR-centric MVP supporting Bitbucket Cloud (REST 2.0) and Data Center (REST
 subtrees; layered configuration with keychain-backed auth; structured error
 model; and an embedded companion Skill.
 
-[Unreleased]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.33.1...HEAD
+[0.33.1]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.33.0...v0.33.1
 [0.33.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.30.1...v0.31.0

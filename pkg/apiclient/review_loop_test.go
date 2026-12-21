@@ -975,3 +975,81 @@ func TestCompositeResolutionPreservesValidatedCommentVersion(t *testing.T) {
 		t.Fatalf("comment version reads=%d resolution attempts=%d votes=%d", reads, puts, votes)
 	}
 }
+
+func TestDataCenterCommentVersionPreflight(t *testing.T) {
+	ctx := context.Background()
+	repo := RepoRef{Workspace: "PROJ", Slug: "demo"}
+	ops := []any{
+		UpdatePRCommentReq{Repo: repo, PRID: 7, ID: 55, Content: "edit"},
+		ResolvePRCommentReq{Repo: repo, PRID: 7, ID: 55, Resolve: true},
+		ResolvePRCommentReq{Repo: repo, PRID: 7, ID: 55},
+		DeletePRCommentReq{Repo: repo, PRID: 7, ID: 55},
+	}
+	for _, tc := range []struct {
+		name, comment string
+		valid         bool
+	}{
+		{"missing", `{"id":55}`, false},
+		{"null", `{"id":55,"version":null}`, false},
+		{"negative", `{"id":55,"version":-1}`, false},
+		{"zero", `{"id":55,"version":0}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int32
+			c := newWriteTestClient(t, FlavorDataCenter, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method != http.MethodGet:
+					writes.Add(1)
+					_, _ = w.Write([]byte(`{"id":88}`))
+				case strings.HasSuffix(r.URL.Path, "/comments/55"):
+					_, _ = w.Write([]byte(tc.comment))
+				case strings.HasSuffix(r.URL.Path, "/pull-requests/7"):
+					_, _ = w.Write([]byte(`{"id":7,"fromRef":{"latestCommit":"abc1234"}}`))
+				default:
+					t.Errorf("unexpected GET %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			checkError := func(err error) {
+				t.Helper()
+				if err == nil || cerrors.AsCLIError(err).Code != "COMMENT_VERSION_MISSING" {
+					t.Fatalf("want comment version error, got %v", err)
+				}
+			}
+			for _, op := range ops {
+				plan, err := c.DescribeWrite(ctx, op)
+				if !tc.valid {
+					checkError(err)
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if plan.Method == http.MethodDelete {
+					if !strings.HasSuffix(plan.URL, "?version=0") {
+						t.Fatalf("missing zero in URL %s", plan.URL)
+					}
+				} else if plan.Payload.(map[string]any)["version"] != 0 {
+					t.Fatalf("missing zero in payload %v", plan.Payload)
+				}
+			}
+			if !tc.valid {
+				req := SubmitPRReviewReq{
+					Repo: repo, PRID: 7, Verdict: ReviewVerdictApprove,
+					Comments: []ReviewCommentInput{{Content: "Review note."}}, ResolveComments: []int{55},
+				}
+				plan, err := c.PlanPRReview(ctx, req)
+				checkError(err)
+				result, err := c.SubmitPRReview(ctx, req)
+				checkError(err)
+				if plan != nil || result != nil {
+					t.Fatalf("preflight returned a plan or partial result: %+v, %+v", plan, result)
+				}
+			}
+			if writes.Load() != 0 {
+				t.Fatalf("preflight sent %d writes", writes.Load())
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package apiclient
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -89,9 +90,12 @@ func parseDiffDetail(body, contentType string) ([]FileDiff, bool, error) {
 	if isJSONDiff(contentType, body) {
 		files, respTruncated, err := parseDCJSONDiffDetail(body)
 		if err != nil {
-			return nil, false, errDiffParse(contentType, body, err)
+			return nil, false, errDiffParse(contentType, err)
 		}
 		return files, respTruncated, nil
+	}
+	if err := validateUnifiedDiff(body, contentType); err != nil {
+		return nil, false, err
 	}
 	return parseUnifiedToFiles(body), false, nil
 }
@@ -132,20 +136,29 @@ func isJSONDiff(contentType, body string) bool {
 	return strings.HasPrefix(strings.TrimSpace(body), "{")
 }
 
-// errDiffParse reports a diff body the CLI could not read as either unified-diff
-// text or a JSON hunk model. It is deliberately a parse/tool error — not a usage
-// error blaming the caller's line number — and carries a snippet so the cause is
-// diagnosable.
-func errDiffParse(contentType, body string, cause error) error {
-	snippet := strings.TrimSpace(body)
-	if len(snippet) > 200 {
-		snippet = snippet[:200] + "…"
+// validateUnifiedDiff keeps display-only requests lazy. Accept empty patches
+// and metadata-only Git diffs, but never count a login page as an empty diff.
+func validateUnifiedDiff(body, contentType string) error {
+	if strings.TrimSpace(body) == "" {
+		return nil
 	}
+	for line := range strings.SplitSeq(body, "\n") {
+		if strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "--- ") ||
+			strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "@@ ") {
+			return nil
+		}
+		if strings.HasPrefix(line, "<") {
+			break
+		}
+	}
+	return errDiffParse(contentType, errors.New("missing unified diff headers"))
+}
+
+// A proxy may have returned a sign-in page. Keep the body out of diagnostics.
+func errDiffParse(contentType string, cause error) error {
 	return cerrors.Wrap(cause, cerrors.CategoryParse, "DIFF_PARSE_FAILED",
-		"the PR diff response was not in a recognized format (expected unified-diff text or a Bitbucket JSON hunk model)").
-		WithHint(fmt.Sprintf("server returned Content-Type %q — this is a CLI/server compatibility issue, not a bad line number. "+
-			"Fall back to a general PR comment (`comment add` without --inline) and reference the location as path:line in the body. First bytes: %q",
-			contentType, snippet))
+		"the diff response was not in a recognized format (expected unified-diff text or a Bitbucket JSON hunk model)").
+		WithHint(fmt.Sprintf("The server returned Content-Type %q. Check authentication and the diff endpoint before retrying.", contentType))
 }
 
 // --- Bitbucket Data Center JSON hunk model ---------------------------------
@@ -202,6 +215,10 @@ func parseDCJSONDiffDetail(body string) ([]FileDiff, bool, error) {
 	var resp dcDiffResponse
 	if err := json.Unmarshal([]byte(body), &resp); err != nil {
 		return nil, false, err
+	}
+	// A truncated response may omit the file list altogether.
+	if resp.Diffs == nil && !resp.Truncated {
+		return nil, false, errors.New("missing Bitbucket diffs array")
 	}
 	files := make([]FileDiff, 0, len(resp.Diffs))
 	for _, d := range resp.Diffs {

@@ -93,6 +93,9 @@ up front.
   `@{<account_id>}`, and errors carry `user list` discovery `next_steps`. Keep
   non-mention text fields (PR titles, merge commit messages, repo descriptions)
   exempt.
+- Require an explicit non-negative Data Center comment version in previews
+  and writes. Exercise a missing version with a composite review and assert
+  that the server receives zero writes. Keep explicit zero valid.
 - Never commit `.env`, credentials, tokens, or build artifacts.
 
 ## Shared packages — agent-cli-kit
