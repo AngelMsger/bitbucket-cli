@@ -54,7 +54,9 @@ claiming success without a username; check `auth status`, `doctor`, and the
 proxy's response-header configuration.
 
 `bitbucket-cli auth login` re-stores credentials for an existing context.
-`bitbucket-cli auth logout` deletes them.
+`bitbucket-cli auth logout` removes stored credentials. For a shared config,
+retry storage failures in the original user session with the keychain unlocked.
+A file-only logout cannot confirm removal of a legacy keychain entry.
 
 ## For agents and sandboxes
 

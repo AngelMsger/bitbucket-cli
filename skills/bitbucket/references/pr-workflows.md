@@ -27,7 +27,10 @@ When the user pastes a PR URL or names `<workspace>/<repo>/<id>`:
    available when you want the whole patch. When Data Center truncates a JSON
    diff (at response, file, hunk, segment, or line level), stderr emits
    `{"_notice":{"truncated":true,"truncated_files":[...],...}}` after stdout so
-   partial output is never mistaken for complete coverage.
+   partial output is never mistaken for complete coverage. The suggested
+   commands quote PR references and file paths for POSIX shells.
+   `DIFF_PARSE_FAILED` on a diff or commit statistics means coverage is
+   unknown. Check authentication and the server response before retrying.
 4. **Local fetch** — `bitbucket-cli pr fetch <ref>` (or `pr checkout`) inspects
    `git remote -v`, verifies normalized remote URLs against the PR's destination
    repository and deployment (preferring `upstream` over `origin`, or failing
@@ -125,7 +128,9 @@ permission failures, use [PR permissions and recovery](pr-permissions.md).
   (`PR_TARGET_MOVED`), Markdown `@` mentions (`@"<username>"` on Data Center,
   `@{<account_id>}` on Cloud), inline anchors (retrying truncated files via
   per-path diff), resolution plans, and the Data Center `NEEDS_WORK` withdrawal
-  guard before sending any write. Phase 2 posts comments and resolves threads
+  guard before sending any write. Missing Data Center comment versions stop
+  the whole review with `COMMENT_VERSION_MISSING`. Phase 2 posts comments and
+  resolves threads
   sequentially, rechecks source/destination targets and withdrawal state
   immediately before voting, and on Data Center sends `lastReviewedCommit` on
   `PUT /participants/{user}` for approve/request-changes; a mid-flight failure

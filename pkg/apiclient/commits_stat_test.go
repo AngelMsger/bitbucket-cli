@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
 )
 
 func TestCommitStatDCMetadataOnlyTextDiff(t *testing.T) {
@@ -100,5 +102,40 @@ func TestCommitStatDCJSONCopy(t *testing.T) {
 	want := []Diffstat{{Path: "src/copy", OldPath: "src/origin", Status: "copied"}}
 	if st.Truncated || !reflect.DeepEqual(st.Files, want) {
 		t.Fatalf("stat = %+v, want %+v", st, want)
+	}
+}
+
+func TestCommitStatDistinguishesEmptyAndInvalidDiffs(t *testing.T) {
+	for _, tc := range []struct {
+		name, contentType, body string
+		valid                   bool
+	}{
+		{"login page", "text/html", "<html><title>Sign in</title></html>", false},
+		{"unexpected text", "text/plain", "authentication required", false},
+		{"unrelated JSON", "application/json", `{"errors":[]}`, false},
+		{"empty patch", "text/plain", "", true},
+		{"whitespace", "text/plain", " \n", true},
+		{"empty JSON diff", "application/json", `{"diffs":[]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newWriteTestClient(t, FlavorDataCenter, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			ctx, repo := context.Background(), RepoRef{Workspace: "PROJ", Slug: "demo"}
+			st, err := c.GetCommitStat(ctx, repo, "aaa111")
+			if tc.valid {
+				if err != nil || st == nil || st.FilesChanged != 0 || st.Truncated {
+					t.Fatalf("empty diff = %+v, %v", st, err)
+				}
+				return
+			}
+			if st != nil || err == nil || cerrors.AsCLIError(err).Code != "DIFF_PARSE_FAILED" {
+				t.Fatalf("unrecognized diff = %+v, %v", st, err)
+			}
+			if _, err := c.GetPRDiff(ctx, repo, 1); err == nil || cerrors.AsCLIError(err).Code != "DIFF_PARSE_FAILED" {
+				t.Fatalf("displayed an unrecognized PR diff: %v", err)
+			}
+		})
 	}
 }

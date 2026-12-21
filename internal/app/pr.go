@@ -494,6 +494,7 @@ func newPRDiffCmd(s *appState) *cobra.Command {
 }
 
 func emitDiffTruncationNotice(prRef, requestedPath string, truncatedFiles []string) {
+	prRef = cerrors.ShellArg(prRef)
 	files := truncatedFiles
 	if files == nil {
 		files = []string{}
@@ -504,7 +505,7 @@ func emitDiffTruncationNotice(prRef, requestedPath string, truncatedFiles []stri
 	}
 	if requestedPath == "" {
 		if len(files) > 0 {
-			steps = append([]string{fmt.Sprintf("bitbucket-cli pr diff %s --path %s", prRef, files[0])}, steps...)
+			steps = append([]string{fmt.Sprintf("bitbucket-cli pr diff %s --path %s", prRef, cerrors.ShellArg(files[0]))}, steps...)
 		} else {
 			steps = append([]string{fmt.Sprintf("bitbucket-cli pr diff %s --path <path>", prRef)}, steps...)
 		}

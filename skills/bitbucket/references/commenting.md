@@ -195,6 +195,11 @@ bitbucket-cli comment delete --pr myws/myrepo/42 9876 --yes
 bitbucket-cli comment delete --pr myws/myrepo/42 9876 9877 9878 --yes   # batch
 ```
 
+On Data Center, editing, deleting, resolving and reopening a comment require
+an explicit version, including zero. If `COMMENT_VERSION_MISSING` appears,
+check the comment endpoint before retrying. The corresponding write was
+never sent. This check also applies to previews and review resolutions.
+
 Use `--content-file` on `comment update` (just like `comment add`) whenever a
 revised comment contains code blocks, backslashes, or literal `\n` sequences so
 no escape decoding runs; `--content` and `--content-file` are mutually

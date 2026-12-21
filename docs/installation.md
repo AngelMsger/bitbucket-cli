@@ -359,6 +359,11 @@ exists. A later process can resolve that identity without another username
 prompt. A different full service URL (including deployment path) in the selected
 context fails with `CONTEXT_BASE_URL_MISMATCH` before storing a credential.
 
+When sharing a config directory with a headless session, manage existing
+keychain credentials in the desktop session that owns them. A file-only
+session cannot verify removal of a keychain credential saved by an older
+client. Retry failed login or logout there with the keychain unlocked.
+
 `CREDENTIAL_SAVE_FAILED` means validation succeeded but storage failed.
 `LOGIN_CONFIG_WRITE_FAILED` means the credential was stored but its config
 identity could not be recorded; its details preserve the server/context/scheme

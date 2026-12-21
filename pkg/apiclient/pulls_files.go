@@ -63,7 +63,7 @@ func (c *apiClient) ListPRFilesPage(ctx context.Context, opt ListPRFilesOpts) (L
 	if err := c.getJSON(ctx, c.prChangesPath(opt.Repo, opt.PRID), q, &raw); err != nil {
 		return ListResult[Diffstat]{}, err
 	}
-	ref := normalizedPRRef(opt.Repo, opt.PRID)
+	ref := cerrors.ShellArg(normalizedPRRef(opt.Repo, opt.PRID))
 	gitHint := "Fetch the PR with bitbucket-cli pr fetch " + ref + " --exec and compare its pinned base and source with git diff --name-status <base>...<source>."
 	if raw.Start != start {
 		return ListResult[Diffstat]{}, cerrors.Newf(cerrors.CategoryUsage, "PR_FILES_CURSOR_UNAVAILABLE",

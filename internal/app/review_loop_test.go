@@ -671,3 +671,44 @@ func TestPRUpdateDescriptionFileAndMentionGuards(t *testing.T) {
 		t.Fatalf("sentDesc = %q, want %q", sentDesc, descBody)
 	}
 }
+
+func TestDiffTruncationNoticeQuotesArguments(t *testing.T) {
+	const path = "release notes/it's ready.md"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"truncated":true,"diffs":[{"destination":{"toString":"release notes/it's ready.md"}}]}`))
+	}))
+	defer srv.Close()
+	ref := srv.URL + "/projects/PROJ/repos/demo/pull-requests/1/overview?foo=1&bar=2"
+	for _, scoped := range []bool{false, true} {
+		args := []string{"pr", "diff", ref}
+		if scoped {
+			args = append(args, "--path", path)
+		}
+		_, stderr, err := runCommandCaptureBoth(t, false, "", srv.URL, "datacenter", args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var message struct {
+			Notice struct {
+				Files []string `json:"truncated_files"`
+				Steps []string `json:"next_steps"`
+			} `json:"_notice"`
+		}
+		if err := json.Unmarshal([]byte(stderr), &message); err != nil {
+			t.Fatalf("notice: %v, %s", err, stderr)
+		}
+		n := message.Notice
+		if len(n.Files) != 1 || n.Files[0] != path || len(n.Steps) != 2 {
+			t.Fatalf("notice = %+v", n)
+		}
+		for _, step := range n.Steps {
+			if !strings.Contains(step, "'"+ref+"'") {
+				t.Fatalf("unquoted PR reference: %q", step)
+			}
+		}
+		if !scoped && !strings.HasSuffix(n.Steps[0], `--path 'release notes/it'"'"'s ready.md'`) {
+			t.Fatalf("unquoted path: %q", n.Steps[0])
+		}
+	}
+}

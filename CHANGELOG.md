@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Data Center comment edits, resolutions, reopens and deletions require
+  a version from the server. A missing or invalid version stops composite
+  review preflight before any comment or vote. Explicit zero remains valid.
+- Reject login pages and other unrecognized diff responses with
+  `DIFF_PARSE_FAILED`. Keep empty diffs and metadata-only changes valid.
+  Parse errors omit response bodies.
+- Quote PR references and paths in POSIX shell recovery commands after
+  truncated diffs or incomplete file listings. The embedded Skill is now
+  version 0.22.2.
+
 ## [0.33.0] - 2026-12-21
 
 ### Added

@@ -285,11 +285,14 @@ func (c *apiClient) fetchDiffDetail(ctx context.Context, endpoint string, query 
 		return nil, err
 	}
 	if !isJSONDiff(ct, body) {
+		if err := validateUnifiedDiff(body, ct); err != nil {
+			return nil, err
+		}
 		return &PRDiffResult{Text: body}, nil
 	}
 	files, respTruncated, perr := parseDCJSONDiffDetail(body)
 	if perr != nil {
-		return nil, errDiffParse(ct, body, perr)
+		return nil, errDiffParse(ct, perr)
 	}
 	truncated, truncatedPaths := diffTruncation(files, respTruncated, requestedPath)
 	return &PRDiffResult{
