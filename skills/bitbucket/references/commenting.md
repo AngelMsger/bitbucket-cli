@@ -45,6 +45,43 @@ flags are read verbatim and never rewritten. You can also keep using a real
 shell newline (`$'a\nb'`, a heredoc) — that already contains a newline, so
 there's nothing to decode.
 
+## Mentioning users (`@` mentions)
+
+Bitbucket Data Center and Cloud resolve `@` mentions differently, and unquoted
+mentions fail silently or notify the wrong person:
+
+- **Data Center — always wrap usernames in double quotes (`@"<username>"`).**
+  Use the user's exact `.name` from `bitbucket-cli user list --query <name>`
+  (not `.display_name` or `.slug`). Without quotes, Bitbucket splits
+  `@Thomas.Zhuang` at punctuation or spaces whenever a shorter prefix user
+  (`@Thomas`) exists, mentioning `@Thomas` and leaving `.Zhuang` as plain text.
+  Bitbucket strips the quotes when rendering a valid mention.
+- **Cloud — use Atlassian account IDs (`@{<account_id>}`).** Look up
+  `.items[].account_id` via
+  `bitbucket-cli user list --workspace <ws> --query <name>`. Bare `@name` and
+  Data Center `@"name"` render as plain text on Cloud without notifying anyone.
+- **Avoid shell quote-stripping.** In `sh`/`bash`, `--content "cc @"Thomas.Zhuang""`
+  concatenates quoted segments and strips the inner `"` before the CLI runs,
+  while `'cc @\"Thomas.Zhuang\"'` sends literal backslashes that break mention
+  parsing. Prefer `--content-file`, `--description-file`, or `pr review --input`,
+  or single-quote `'cc @"Thomas.Zhuang"'` without escaping `"`.
+- **Code tokens vs mentions.** Wrap annotations, decorators, and npm scopes in
+  backticks (`` `@Override` ``, `` `@angelmsger/cli` ``) or fenced code blocks,
+  or escape a literal `@` as `\@`.
+
+The CLI validates PR Markdown writes (`comment add|update`,
+`pr create|update|decline`, `pr review`) before sending requests and exits 2
+with `UNQUOTED_MENTION` or `BAD_MENTION_SYNTAX` when a prose `@` mention is
+unquoted or uses the wrong flavor's syntax.
+
+```sh
+bitbucket-cli user list --query Thomas.Zhuang --fields name,display_name
+cat > comment.md <<'EOF'
+[[AI]](https://angelmsger.github.io/bitbucket-cli/) cc @"Thomas.Zhuang" — `@Transactional` on the outer method still swallows rollback here.
+EOF
+bitbucket-cli comment add --pr PROJ/myrepo/42 --content-file comment.md
+```
+
 ## AI attribution (agent writes)
 
 Follow the [shared attribution rule](../SKILL.md#ai-attribution-agent-writes):

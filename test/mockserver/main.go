@@ -374,9 +374,16 @@ func routes() http.Handler {
 			"size": 6, "limit": 25, "start": 0, "isLastPage": true,
 		})
 	})
-	mux.HandleFunc("POST "+prKey+"/{id}/comments", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST "+prKey+"/{id}/comments", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Text string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Text == "" {
+			body.Text = "added"
+		}
 		writeJSON(w, map[string]any{
-			"id": 9100, "text": "added", "author": user(), "createdDate": 1, "version": 0,
+			"id": 9100, "text": body.Text, "author": user(), "createdDate": 1, "version": 0,
 		})
 	})
 	mux.HandleFunc("GET "+prKey+"/{id}/comments/{cid}", func(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,6 @@
 ---
 name: bitbucket
-version: 0.22.0
+version: 0.22.1
 description: "Work with Bitbucket Cloud and Data Center / Server: browse repositories and source, create or update pull requests, review diffs, address review feedback, and manage comments or PR state. Use for Bitbucket repository or PR URLs, code review, inline findings, review threads, approvals, merges, and CLI dry-run or read-only workflows."
 metadata:
   requires:
@@ -119,7 +119,7 @@ bitbucket-cli pr activity <ref>...           # activity timeline ('-' reads refs
 bitbucket-cli pr fetch <ref>                 # verify remote + print (or --exec) git fetch (--force-remote)
 bitbucket-cli pr checkout <ref>              # verify remote + print (or --exec) fetch + checkout
 bitbucket-cli pr create                      # open a PR (--repo --source --target --title)
-bitbucket-cli pr update <ref>                # edit --title / --description / --reviewer
+bitbucket-cli pr update <ref>                # edit --title / --description / --description-file / --reviewer
 bitbucket-cli pr review <ref>                # pre-validate + submit comments, resolutions & verdict (--verdict, --expected-*, --input)
 bitbucket-cli pr approve <ref>...            # approve one or more PRs ('-' stdin)
 bitbucket-cli pr unapprove <ref>             # withdraw an approval
@@ -163,7 +163,7 @@ append it unconditionally. See `references/safety-modes.md` and
 - **Projected fields are record-relative.** `--fields` applies to each item
   inside `{items, next, has_more}` (`--fields id,title`, never `items.id`).
   Nested paths emit literal dotted keys (`repository.workspace`).
-- **Skill handshake — set `BITBUCKET_CLI_SKILL=0.22.0`.** Export this exact
+- **Skill handshake — set `BITBUCKET_CLI_SKILL=0.22.1`.** Export this exact
   value after loading the Skill. `skill status` compares loaded, installed, and
   embedded versions. Silence without loading via `BITBUCKET_CLI_NO_SKILL_HINT=1`.
 - **Update notices on stderr.** `{"_notice":{"update":{…}}}` never hits stdout;
@@ -172,6 +172,11 @@ append it unconditionally. See `references/safety-modes.md` and
 - **Forgiving flags & literal `\n`.** Non-canonical flags and `\n`/`\r`/`\t`/`\\`
   in `--content`/`--description`/`--message` are auto-corrected and logged on
   stderr; use `--content-file`/`--description-file` for exact bytes.
+- **User `@` mentions.** Data Center requires `@"<username>"` (`.name` from
+  `user list`, e.g. `@"Thomas.Zhuang"`, preventing prefix split into `@Thomas` +
+  `.Zhuang`); Cloud requires `@{<account_id>}`. Wrap code `@annotations` in
+  backticks and pass `--content-file`/`--description-file`/`--input` to preserve
+  `"`. See `references/commenting.md`.
 
 See `references/` for detailed decision trees.
 

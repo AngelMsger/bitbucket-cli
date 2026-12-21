@@ -639,13 +639,49 @@ fi
 BROKEN_HOME="$(mktemp -d)"
 mkdir -p "$BROKEN_HOME/.angelmsger/bitbucket"
 printf ':::bad yaml::: [' >"$BROKEN_HOME/.angelmsger/bitbucket/config.yaml"
-assert_contains     "B7 skill show works without valid site config" "version: 0.22.0" \
+assert_contains     "B7 skill show works without valid site config" "version: $SKILL_VERSION" \
                                                             env HOME="$BROKEN_HOME" BITBUCKET_CONTEXT=nonexistent BITBUCKET_CLI_NO_SKILL_HINT=1 "$BIN" skill show
-assert_contains     "B7 skill status works without valid site config" '"embedded_version": "v0.22.0"' \
+assert_contains     "B7 skill status works without valid site config" "\"embedded_version\": \"v$SKILL_VERSION\"" \
                                                             env HOME="$BROKEN_HOME" BITBUCKET_CONTEXT=nonexistent BITBUCKET_CLI_NO_SKILL_HINT=1 "$BIN" skill status
 assert_contains     "B7 skill path works without valid site config" '"status":' \
                                                             env HOME="$BROKEN_HOME" BITBUCKET_CONTEXT=nonexistent BITBUCKET_CLI_NO_SKILL_HINT=1 "$BIN" skill path
 rm -rf "$BROKEN_HOME"
+
+# B8: Markdown @mention validation across Data Center and Cloud + pr update --description-file.
+WRITES_BEFORE_MENTION="$(wc -l <"$WRITE_LOG" 2>/dev/null || echo 0)"
+assert_exit         "B8 DC comment add rejects unquoted @Thomas.Zhuang" 2 \
+                                                            "${CLI[@]}" comment add --pr PROJ/demo/1 --content "cc @Thomas.Zhuang please check"
+assert_err_contains "B8 DC comment add UNQUOTED_MENTION + user list hint" "user list --query 'Thomas.Zhuang'" \
+                                                            "${CLI[@]}" comment add --pr PROJ/demo/1 --content "cc @Thomas.Zhuang please check"
+assert_exit         "B8 DC pr create rejects unquoted @Thomas.Zhuang" 2 \
+                                                            "${CLI[@]}" pr create --repo PROJ/demo --source feature/login --title "T" --description "Ask @Thomas.Zhuang"
+assert_exit         "B8 DC pr review rejects unquoted @Thomas.Zhuang in Phase 1" 2 \
+                                                            bash -c 'printf "%s" "[{\"content\":\"cc @Thomas.Zhuang\"}]" | "$1" --config "$2" pr review PROJ/demo/1 --input -' _ "$BIN" "$TMPCFG"
+assert_exit         "B8 Cloud comment add rejects DC quoted @\"Thomas.Zhuang\"" 2 \
+                                                            "${CLI[@]}" --flavor cloud comment add --pr PROJ/demo/1 --content 'cc @"Thomas.Zhuang"' --dry-run
+assert_err_contains "B8 Cloud comment add BAD_MENTION_SYNTAX + workspace user list hint" "user list --workspace 'PROJ' --query 'Thomas.Zhuang'" \
+                                                            "${CLI[@]}" --flavor cloud comment add --pr PROJ/demo/1 --content 'cc @"Thomas.Zhuang"' --dry-run
+WRITES_AFTER_MENTION="$(wc -l <"$WRITE_LOG" 2>/dev/null || echo 0)"
+if [[ "$WRITES_BEFORE_MENTION" == "$WRITES_AFTER_MENTION" ]]; then
+  pass "B8 rejected @mentions sent zero HTTP writes"
+else
+  fail "B8 rejected @mentions wrote to server ($WRITES_BEFORE_MENTION -> $WRITES_AFTER_MENTION)"
+fi
+assert_contains     "B8 Cloud comment add --dry-run accepts @{account_id}" "557058:f9876543-1234-5678-9abc-def012345678" \
+                                                            "${CLI[@]}" --flavor cloud comment add --pr PROJ/demo/1 --content 'cc @{557058:f9876543-1234-5678-9abc-def012345678}' --dry-run
+assert_contains     "B8 DC comment add accepts single-quoted @\"Thomas.Zhuang\"" 'Thomas.Zhuang' \
+                                                            "${CLI[@]}" comment add --pr PROJ/demo/1 --content 'cc @"Thomas.Zhuang" for `@Override` check'
+DESC_IN="$(mktemp)"
+cat >"$DESC_IN" <<'EOF'
+Reviewed with @"Thomas.Zhuang" while keeping `@Override` and literal \n intact.
+EOF
+PU_DESC_OUT="$("${CLI[@]}" pr update PROJ/demo/1 --description-file "$DESC_IN" --dry-run --format json 2>/dev/null)"
+if jq -e '.payload.description | contains("@\"Thomas.Zhuang\"") and contains("`@Override`") and contains("\\n")' >/dev/null <<<"$PU_DESC_OUT"; then
+  pass "B8 pr update --description-file preserves quoted @mention and exact bytes"
+else
+  fail "B8 pr update --description-file"; printf '%s\n' "$PU_DESC_OUT"
+fi
+rm -f "$DESC_IN"
 
 echo "==> multi-context checks"
 TMPCFG2="$(mktemp -d)"

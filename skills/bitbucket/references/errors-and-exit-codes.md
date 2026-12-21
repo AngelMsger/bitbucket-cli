@@ -80,6 +80,12 @@ The process exit code matches the category:
   preserve approvals and do not retry through the browser.
 - **`usage` on `pr decline`/`pr merge`/`comment delete`** → add `--yes` when the
   destructive action is authorized.
+- **`usage` `UNQUOTED_MENTION` / `BAD_MENTION_SYNTAX`** → run the `user list`
+  command in `next_steps` to confirm the target identifier, format Data Center
+  mentions as `@"<username>"` (`.items[].name`) and Cloud mentions as
+  `@{<account_id>}` (`.items[].account_id`) via `--content-file`,
+  `--description-file`, or `pr review --input` (so shell double quotes do not
+  strip `"`), or wrap code `@annotations` in backticks (`\@` for a literal `@`).
 - **`usage` `NOT_A_GIT_WORKTREE` on `pr fetch --exec` / `pr checkout --exec`** →
   the current directory is not inside a git checkout. `cd` into a local clone
   of the repo first, or drop `--exec` to keep the print-only behaviour.

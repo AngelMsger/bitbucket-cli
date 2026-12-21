@@ -122,9 +122,10 @@ permission failures, use [PR permissions and recovery](pr-permissions.md).
   guards base-branch advances too, and `--input` also supports
   `resolve_comments: [<id>, ...]`). Phase 1 checks `source.commit`
   (`PR_HEAD_MOVED`), `destination.branch`/`destination.commit`
-  (`PR_TARGET_MOVED`), inline anchors (retrying truncated files via per-path
-  diff), resolution plans, and the Data Center `NEEDS_WORK` withdrawal guard
-  before sending any write. Phase 2 posts comments and resolves threads
+  (`PR_TARGET_MOVED`), Markdown `@` mentions (`@"<username>"` on Data Center,
+  `@{<account_id>}` on Cloud), inline anchors (retrying truncated files via
+  per-path diff), resolution plans, and the Data Center `NEEDS_WORK` withdrawal
+  guard before sending any write. Phase 2 posts comments and resolves threads
   sequentially, rechecks source/destination targets and withdrawal state
   immediately before voting, and on Data Center sends `lastReviewedCommit` on
   `PUT /participants/{user}` for approve/request-changes; a mid-flight failure
@@ -279,10 +280,12 @@ See the [description example](writing-pr-descriptions.md#small-fix).
 Before using `pr update` to edit a description, read
 [Writing PR descriptions](writing-pr-descriptions.md), including its guidance on
 existing text. Read the current body with `pr get <ref> --scope full` and compare
-it with the final PR changes. Preserve useful context and links, remove stale
-claims within the requested edit, and apply the shared attribution rule above.
-Do not rewrite an existing description when the task only changes reviewers or
-other metadata.
+it with the final PR changes. Pass `--description-file <file>` (mutually
+exclusive with `--description`) so exact bytes, code blocks, and double quotes in
+`@"<username>"` mentions are preserved without escape decoding. Preserve useful
+context and links, remove stale claims within the requested edit, and apply the
+shared attribution rule above. Do not rewrite an existing description when the
+task only changes reviewers or other metadata.
 
 ## Editing reviewers
 

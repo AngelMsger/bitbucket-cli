@@ -125,7 +125,10 @@ func TestBuildAddPRCommentResolvedAnchorPayloads(t *testing.T) {
 	req := AddPRCommentReq{Repo: RepoRef{Workspace: "ws", Slug: "repo"}, PRID: 42, Content: "x", Inline: anchor}
 
 	cloud := &apiClient{flavor: FlavorCloud}
-	_, _, body := cloud.buildAddPRComment(req)
+	_, _, body, err := cloud.buildAddPRComment(req)
+	if err != nil {
+		t.Fatalf("cloud.buildAddPRComment: %v", err)
+	}
 	il := body.(map[string]any)["inline"].(map[string]any)
 	if il["to"] != 261 {
 		t.Errorf("cloud inline.to = %v, want 261", il["to"])
@@ -135,7 +138,10 @@ func TestBuildAddPRCommentResolvedAnchorPayloads(t *testing.T) {
 	}
 
 	dc := &apiClient{flavor: FlavorDataCenter}
-	_, _, body = dc.buildAddPRComment(req)
+	_, _, body, err = dc.buildAddPRComment(req)
+	if err != nil {
+		t.Fatalf("dc.buildAddPRComment: %v", err)
+	}
 	an := body.(map[string]any)["anchor"].(map[string]any)
 	if an["lineType"] != "ADDED" || an["fileType"] != "TO" || an["line"] != 261 {
 		t.Errorf("dc anchor = %v, want lineType=ADDED fileType=TO line=261", an)
@@ -147,14 +153,20 @@ func TestBuildAddPRCommentRemovedAnchorDC(t *testing.T) {
 	req := AddPRCommentReq{Repo: RepoRef{Workspace: "ws", Slug: "repo"}, PRID: 42, Content: "x", Inline: anchor}
 
 	dc := &apiClient{flavor: FlavorDataCenter}
-	_, _, body := dc.buildAddPRComment(req)
+	_, _, body, err := dc.buildAddPRComment(req)
+	if err != nil {
+		t.Fatalf("dc.buildAddPRComment: %v", err)
+	}
 	an := body.(map[string]any)["anchor"].(map[string]any)
 	if an["lineType"] != "REMOVED" || an["fileType"] != "FROM" || an["line"] != 260 {
 		t.Errorf("dc anchor = %v, want lineType=REMOVED fileType=FROM line=260", an)
 	}
 
 	cloud := &apiClient{flavor: FlavorCloud}
-	_, _, body = cloud.buildAddPRComment(req)
+	_, _, body, err = cloud.buildAddPRComment(req)
+	if err != nil {
+		t.Fatalf("cloud.buildAddPRComment: %v", err)
+	}
 	il := body.(map[string]any)["inline"].(map[string]any)
 	if il["from"] != 260 {
 		t.Errorf("cloud inline.from = %v, want 260", il["from"])

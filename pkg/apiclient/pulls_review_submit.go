@@ -398,6 +398,14 @@ func (c *apiClient) preparePRReview(ctx context.Context, req SubmitPRReviewReq) 
 			return nil, cerrors.Newf(cerrors.CategoryUsage, "COMMENT_NO_BODY",
 				"review comment[%d]: content must not be empty", i)
 		}
+		if merr := ValidateMarkdownMentions(c.flavor, req.Repo, item.Content); merr != nil {
+			ce := cerrors.AsCLIError(merr)
+			wrapped := cerrors.Newf(ce.Category, ce.Code, "review comment[%d]: %s", i, ce.Message)
+			wrapped.Hint = ce.Hint
+			wrapped.NextSteps = ce.NextSteps
+			wrapped.Retryable = ce.Retryable
+			return nil, wrapped
+		}
 		if item.ReplyTo < 0 {
 			return nil, cerrors.Newf(cerrors.CategoryUsage, "BAD_REVIEW_COMMENT",
 				"review comment[%d]: reply_to must be positive", i)
@@ -533,7 +541,10 @@ func (c *apiClient) preparePRReview(ctx context.Context, req SubmitPRReviewReq) 
 			Inline:  anchor,
 			ReplyTo: item.ReplyTo,
 		}
-		m, p, payload := c.buildAddPRComment(creq)
+		m, p, payload, berr := c.buildAddPRComment(creq)
+		if berr != nil {
+			return nil, berr
+		}
 		commentReqs = append(commentReqs, creq)
 		plan.Comments = append(plan.Comments, PRReviewCommentPlan{
 			Index:   i,

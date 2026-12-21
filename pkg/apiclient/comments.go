@@ -62,7 +62,10 @@ func (c *apiClient) AddPRComment(ctx context.Context, req AddPRCommentReq) (*Com
 	if err := checkRepoRef(req.Repo); err != nil {
 		return nil, err
 	}
-	method, path, payload := c.buildAddPRComment(req)
+	method, path, payload, err := c.buildAddPRComment(req)
+	if err != nil {
+		return nil, err
+	}
 	if c.flavor == FlavorCloud {
 		var raw cloudComment
 		if err := c.doWriteJSON(ctx, method, path, nil, payload, &raw, commentWriteTarget(req.Repo, req.PRID, 0)); err != nil {
@@ -79,7 +82,10 @@ func (c *apiClient) AddPRComment(ctx context.Context, req AddPRCommentReq) (*Com
 	return &cm, nil
 }
 
-func (c *apiClient) buildAddPRComment(req AddPRCommentReq) (method, path string, payload any) {
+func (c *apiClient) buildAddPRComment(req AddPRCommentReq) (method, path string, payload any, err error) {
+	if err = ValidateMarkdownMentions(c.flavor, req.Repo, req.Content); err != nil {
+		return "", "", nil, err
+	}
 	method = "POST"
 	path = c.prPath(req.Repo, req.PRID) + "/comments"
 	if c.flavor == FlavorCloud {
@@ -175,14 +181,21 @@ func (c *apiClient) buildUpdatePRComment(ctx context.Context, req UpdatePRCommen
 	method = "PUT"
 	path = c.prPath(req.Repo, req.PRID) + "/comments/" + strconv.Itoa(req.ID)
 	if c.flavor == FlavorCloud {
+		if merr := ValidateMarkdownMentions(c.flavor, req.Repo, req.Content); merr != nil {
+			return "", "", nil, merr
+		}
 		payload = map[string]any{"content": map[string]string{"raw": req.Content}}
 		return
 	}
-	// DC requires fetching the current version first.
+	// DC requires fetching the current version first; reuse current.Text so
+	// pre-existing unquoted @mentions in untouched text do not block partial edits.
 	var current dcComment
 	if gerr := c.getJSON(ctx, path, nil, &current); gerr != nil {
 		err = gerr
 		return
+	}
+	if merr := validateMarkdownMentions(c.flavor, req.Repo, req.Content, current.Text); merr != nil {
+		return "", "", nil, merr
 	}
 	payload = map[string]any{"text": req.Content, "version": current.versionValue()}
 	return

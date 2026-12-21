@@ -2,6 +2,36 @@
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-21
+
+### Added
+
+- `pr update` adds `--description-file` (reading exact bytes without escape
+  decoding, mutually exclusive with `--description`; mutual exclusion is also
+  enforced on `comment add --content`/`--content-file` and
+  `pr create --description`/`--description-file`).
+
+### Fixed
+
+- PR Markdown write paths (`comment add|update`, `pr create|update|decline`, and
+  `pr review` Phase 1) now validate user `@` mentions before sending writes
+  (`UNQUOTED_MENTION` / `BAD_MENTION_SYNTAX`, exit 2, with `user list` discovery
+  `next_steps`). Data Center requires `@"<username>"` so dotted, hyphenated, or
+  spaced usernames (such as `@"Thomas.Zhuang"`) are never split onto a shorter
+  prefix user (`@Thomas` + `.Zhuang`) or stripped silently by shell double
+  quotes; Cloud requires `@{<account_id>}`. CommonMark fenced/indented code
+  blocks, inline backtick spans, links, URLs, emails, `\@` escapes, and
+  pre-existing mentions in updated Data Center descriptions/comments are
+  exempt.
+
+### Skill
+
+- Skill `0.22.1` documents flavor-specific `@` mention syntax (`@"<username>"`
+  on Data Center vs `@{<account_id>}` on Cloud), shell quote-stripping pitfalls
+  and `--content-file` / `--description-file` / `pr review --input` preservation,
+  `pr update --description-file`, and `UNQUOTED_MENTION` / `BAD_MENTION_SYNTAX`
+  recovery.
+
 ## [0.32.0] - 2026-12-20
 
 ### Added
@@ -1349,7 +1379,8 @@ PR-centric MVP supporting Bitbucket Cloud (REST 2.0) and Data Center (REST
 subtrees; layered configuration with keychain-backed auth; structured error
 model; and an embedded companion Skill.
 
-[Unreleased]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.32.0...HEAD
+[Unreleased]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/AngelMsger/bitbucket-cli/compare/v0.30.0...v0.30.1
