@@ -40,10 +40,12 @@ func newPRReviewCmd(s *appState) *cobra.Command {
 			"verdict in two phases.\n\n" +
 			"Phase 1 validates everything before sending any write request: checks\n" +
 			"`--expected-source-commit` (PR_HEAD_MOVED), `--expected-destination-branch`\n" +
-			"and `--expected-destination-commit` (PR_TARGET_MOVED), fetches the diff once,\n" +
-			"resolves every inline comment anchor, plans any `resolve_comments`, and\n" +
-			"verifies the vote target (including Data Center's confirmed NEEDS_WORK guard\n" +
-			"for `withdraw-request-changes`). Any validation error aborts with zero writes.\n\n" +
+			"and `--expected-destination-commit` (PR_TARGET_MOVED), validates Markdown\n" +
+			"`@` mentions (`@\"<username>\"` on Data Center, `@{<account_id>}` on Cloud),\n" +
+			"fetches the diff once, resolves every inline comment anchor, plans any\n" +
+			"`resolve_comments`, and verifies the vote target (including Data Center's\n" +
+			"confirmed NEEDS_WORK guard for `withdraw-request-changes`). Any validation\n" +
+			"error aborts with zero writes.\n\n" +
 			"Phase 2 posts comments and resolves threads sequentially, rechecks source and\n" +
 			"destination baselines immediately before voting (Bitbucket REST APIs have no\n" +
 			"single atomic comments+vote transaction), and applies or withdraws the verdict\n" +
@@ -155,7 +157,7 @@ func newPRReviewCmd(s *appState) *cobra.Command {
 	f.StringVar(&expectedDestinationCommit, "expected-destination-commit", "",
 		"abort with PR_TARGET_MOVED if the remote PR destination commit does not match this SHA")
 	f.StringVar(&inputPath, "input", "",
-		"JSON or YAML file describing comments, resolve_comments, and optional verdict/expected_* fields; use '-' for stdin")
+		"JSON or YAML file describing comments (mention users as @\"<username>\" on Data Center or @{<account_id>} on Cloud), resolve_comments, and optional verdict/expected_* fields; use '-' for stdin")
 	f.BoolVar(&dryRun, "dry-run", false, "validate anchors and preview all HTTP requests without sending writes")
 	enumComplete(cmd, "verdict", "approve", "request-changes", "withdraw-request-changes", "unapprove", "comment-only")
 	return cmd

@@ -66,6 +66,9 @@ func (c *apiClient) prepareCreatePR(ctx context.Context, req CreatePRReq) (metho
 }
 
 func (c *apiClient) buildCreatePR(req CreatePRReq) (method, path string, payload any, err error) {
+	if err = ValidateMarkdownMentions(c.flavor, req.Repo, req.Description); err != nil {
+		return "", "", nil, err
+	}
 	method = "POST"
 	if c.flavor == FlavorCloud {
 		path = c.prsPath(req.Repo)
@@ -197,6 +200,9 @@ func (c *apiClient) UpdatePR(ctx context.Context, req UpdatePRReq) (*PullRequest
 }
 
 func (c *apiClient) buildUpdatePR(ctx context.Context, req UpdatePRReq) (method, path string, payload any, err error) {
+	if err = checkRepoRef(req.Repo); err != nil {
+		return "", "", nil, err
+	}
 	method = "PUT"
 	path = c.prPath(req.Repo, req.ID)
 	body := map[string]any{}
@@ -207,6 +213,11 @@ func (c *apiClient) buildUpdatePR(ctx context.Context, req UpdatePRReq) (method,
 		body["description"] = req.Description
 	}
 	if c.flavor == FlavorCloud {
+		if req.Description != "" {
+			if err = ValidateMarkdownMentions(c.flavor, req.Repo, req.Description); err != nil {
+				return "", "", nil, err
+			}
+		}
 		if req.Reviewers != nil {
 			reviewers := make([]map[string]string, 0, len(req.Reviewers))
 			for _, r := range req.Reviewers {
@@ -223,6 +234,11 @@ func (c *apiClient) buildUpdatePR(ctx context.Context, req UpdatePRReq) (method,
 	if gerr != nil {
 		err = gerr
 		return
+	}
+	if req.Description != "" {
+		if merr := validateMarkdownMentions(c.flavor, req.Repo, req.Description, cur.Description); merr != nil {
+			return "", "", nil, merr
+		}
 	}
 	body["version"] = cur.Version
 	// Data Center treats reviewers as the complete replacement set, even when
@@ -267,6 +283,9 @@ func (c *apiClient) DeclinePR(ctx context.Context, req DeclinePRReq) (*PullReque
 func (c *apiClient) buildDeclinePR(ctx context.Context, req DeclinePRReq) (method, path string, payload any, err error) {
 	if err = checkRepoRef(req.Repo); err != nil {
 		return
+	}
+	if err = ValidateMarkdownMentions(c.flavor, req.Repo, req.Message); err != nil {
+		return "", "", nil, err
 	}
 	method = "POST"
 	path = c.prPath(req.Repo, req.ID) + "/decline"
@@ -439,6 +458,9 @@ func (c *apiClient) DescribeWrite(ctx context.Context, op any) (WriteRequestPlan
 		m, p, body := c.buildForkRepo(v)
 		return WriteRequestPlan{Method: m, URL: c.baseURL + p, Payload: body}, nil
 	case CreatePRReq:
+		if err := checkRepoRef(v.Repo); err != nil {
+			return WriteRequestPlan{}, err
+		}
 		m, p, body, err := c.prepareCreatePR(ctx, v)
 		if err != nil {
 			return WriteRequestPlan{}, err
@@ -478,7 +500,10 @@ func (c *apiClient) DescribeWrite(ctx context.Context, op any) (WriteRequestPlan
 		if err := checkRepoRef(v.Repo); err != nil {
 			return WriteRequestPlan{}, err
 		}
-		m, p, body := c.buildAddPRComment(v)
+		m, p, body, err := c.buildAddPRComment(v)
+		if err != nil {
+			return WriteRequestPlan{}, err
+		}
 		return WriteRequestPlan{Method: m, URL: c.baseURL + p, Payload: body}, nil
 	case UpdatePRCommentReq:
 		m, p, body, err := c.buildUpdatePRComment(ctx, v)

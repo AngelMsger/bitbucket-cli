@@ -507,3 +507,77 @@ func TestMergeStrategyPayload(t *testing.T) {
 		})
 	}
 }
+
+func TestMarkdownMentionsMatchesRegistry(t *testing.T) {
+	cases := []struct {
+		flavor      Flavor
+		validBody   string
+		wrongBody   string
+		unquoted    string
+		wantComment string
+	}{
+		{
+			flavor:      FlavorCloud,
+			validBody:   "cc @{557058:f9876543-1234-5678-9abc-def012345678}",
+			wrongBody:   `cc @"Thomas.Zhuang"`,
+			unquoted:    "cc @Thomas.Zhuang",
+			wantComment: `{"content":{"raw":"cc @{557058:f9876543-1234-5678-9abc-def012345678}"}}`,
+		},
+		{
+			flavor:      FlavorDataCenter,
+			validBody:   `cc @"Thomas.Zhuang"`,
+			wrongBody:   "cc @{557058:f9876543-1234-5678-9abc-def012345678}",
+			unquoted:    "cc @Thomas.Zhuang",
+			wantComment: `{"text":"cc @\"Thomas.Zhuang\""}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(string(tc.flavor), func(t *testing.T) {
+			sup := capabilitySupportFor(CapMarkdownMentions, tc.flavor)
+			if !sup.Supported() || strings.TrimSpace(sup.Reason) == "" {
+				t.Fatalf("flavor %q capability %q = %+v; want supported with explicit syntax reason", tc.flavor, CapMarkdownMentions, sup)
+			}
+
+			writes := 0
+			c := newWriteTestClient(t, tc.flavor, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writes++
+				w.Header().Set("Content-Type", "application/json")
+				if tc.flavor == FlavorCloud {
+					_, _ = w.Write([]byte(`{"id":11,"content":{"raw":"ok"}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"id":11,"version":0,"text":"ok"}`))
+			}))
+
+			for _, bad := range []string{tc.wrongBody, tc.unquoted} {
+				req := AddPRCommentReq{Repo: writeTestRepo, PRID: 7, Content: bad}
+				if _, err := NewReadOnly(c).DescribeWrite(context.Background(), req); err == nil {
+					t.Fatalf("DescribeWrite(%q) succeeded; want mention error", bad)
+				}
+				if _, err := c.AddPRComment(context.Background(), req); err == nil {
+					t.Fatalf("AddPRComment(%q) succeeded; want mention error", bad)
+				}
+			}
+			if writes != 0 {
+				t.Fatalf("invalid mentions sent %d HTTP requests, want 0", writes)
+			}
+
+			validReq := AddPRCommentReq{Repo: writeTestRepo, PRID: 7, Content: tc.validBody}
+			plan, err := NewReadOnly(c).DescribeWrite(context.Background(), validReq)
+			if err != nil {
+				t.Fatalf("DescribeWrite(valid): %v", err)
+			}
+			raw, err := json.Marshal(plan.Payload)
+			if err != nil || string(raw) != tc.wantComment {
+				t.Fatalf("planned payload = %s, %v; want %s", raw, err, tc.wantComment)
+			}
+			if _, err := c.AddPRComment(context.Background(), validReq); err != nil {
+				t.Fatalf("AddPRComment(valid): %v", err)
+			}
+			if writes != 1 {
+				t.Fatalf("live AddPRComment sent %d writes, want 1", writes)
+			}
+		})
+	}
+}

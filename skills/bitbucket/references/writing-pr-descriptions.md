@@ -128,6 +128,14 @@ and human-authored text outside the requested edit; remove obsolete claims in
 the part being updated. Do not rewrite unrelated text just to impose a style.
 Apply the [shared attribution rule](../SKILL.md#ai-attribution-agent-writes).
 
+When mentioning people in a PR description, format Data Center mentions as
+`@"<username>"` (using `.items[].name` from `bitbucket-cli user list --query <name>`
+so dotted usernames such as `@"Thomas.Zhuang"` never split onto a prefix user
+like `@Thomas`) and Cloud mentions as `@{<account_id>}` (`.items[].account_id`
+from `bitbucket-cli user list --workspace <ws> --query <name>`). Wrap code
+`@annotations` and package `@scopes` in backticks, and pass the prepared body via
+`--description-file` so shell double quotes do not strip `"`.
+
 ## Examples
 
 These are illustrative English descriptions, not claims about a particular PR.

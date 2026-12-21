@@ -329,6 +329,11 @@ func newPRCreateCmd(s *appState) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if cmd.Flags().Changed("description") && descriptionFile != "" {
+				return cerrors.New(cerrors.CategoryUsage, "BAD_PR_FLAGS",
+					"--description and --description-file cannot be combined").
+					WithHint("Pass either --description or --description-file (use --description-file for exact bytes).")
+			}
 			if descriptionFile != "" {
 				b, err := os.ReadFile(descriptionFile)
 				if err != nil {
@@ -368,8 +373,8 @@ func newPRCreateCmd(s *appState) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&repoArg, "repo", "", "<workspace>/<repo>")
 	f.StringVar(&title, "title", "", "PR title")
-	f.StringVar(&description, "description", "", "PR description (Markdown); literal \\n \\t \\r are decoded to real newlines/tabs (use --description-file for exact bytes)")
-	f.StringVar(&descriptionFile, "description-file", "", "read description from this file (sent as exact bytes, no escape decoding)")
+	f.StringVar(&description, "description", "", "PR description (Markdown; mention users as @\"<username>\" on Data Center or @{<account_id>} on Cloud); literal \\n \\t \\r are decoded to real newlines/tabs (use --description-file for exact bytes)")
+	f.StringVar(&descriptionFile, "description-file", "", "read description from this file (sent as exact bytes, preserving quotes in @\"<username>\" mentions)")
 	f.StringVar(&source, "source", "", "source branch")
 	f.StringVar(&sourceRepo, "source-repo", "", "cross-repo source fork: <ws>/<repo> (DC also needs --target)")
 	f.StringVar(&destination, "target", "", "destination branch (default: repo default)")
@@ -382,9 +387,9 @@ func newPRCreateCmd(s *appState) *cobra.Command {
 
 func newPRUpdateCmd(s *appState) *cobra.Command {
 	var (
-		title, description string
-		reviewers          []string
-		dryRun             bool
+		title, description, descriptionFile string
+		reviewers                           []string
+		dryRun                              bool
 	)
 	cmd := &cobra.Command{
 		Use:   "update <workspace>/<repo>/<id>",
@@ -394,6 +399,19 @@ func newPRUpdateCmd(s *appState) *cobra.Command {
 			ref, id, err := resolvePRRef(args[0], apiclient.RepoRef{})
 			if err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("description") && descriptionFile != "" {
+				return cerrors.New(cerrors.CategoryUsage, "BAD_PR_FLAGS",
+					"--description and --description-file cannot be combined").
+					WithHint("Pass either --description or --description-file (use --description-file for exact bytes).")
+			}
+			if descriptionFile != "" {
+				b, err := os.ReadFile(descriptionFile)
+				if err != nil {
+					return cerrors.Wrap(err, cerrors.CategoryUsage, "BAD_FILE",
+						"could not read --description-file")
+				}
+				description = string(b)
 			}
 			req := apiclient.UpdatePRReq{Repo: ref, ID: id, Title: title, Description: description}
 			if cmd.Flags().Changed("reviewer") {
@@ -417,7 +435,8 @@ func newPRUpdateCmd(s *appState) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&title, "title", "", "new title")
-	f.StringVar(&description, "description", "", "new description; literal \\n \\t \\r are decoded to real newlines/tabs")
+	f.StringVar(&description, "description", "", "new description (Markdown; mention users as @\"<username>\" on Data Center or @{<account_id>} on Cloud); literal \\n \\t \\r are decoded to real newlines/tabs (use --description-file for exact bytes)")
+	f.StringVar(&descriptionFile, "description-file", "", "read new description from this file (sent as exact bytes, preserving quotes in @\"<username>\" mentions)")
 	f.StringSliceVar(&reviewers, "reviewer", nil, "replace reviewer list (repeatable)")
 	f.BoolVar(&dryRun, "dry-run", false, "preview the HTTP request without sending it")
 	return cmd
@@ -854,7 +873,7 @@ func newPRDeclineCmd(s *appState) *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&message, "message", "", "decline message; literal \\n \\t \\r are decoded to real newlines/tabs")
+	cmd.Flags().StringVar(&message, "message", "", "decline message (Markdown; mention users as @\"<username>\" on Data Center or @{<account_id>} on Cloud); literal \\n \\t \\r are decoded to real newlines/tabs")
 	cmd.Flags().BoolVar(&yes, "yes", false, "confirm declining")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview the HTTP request without sending it")
 	return cmd

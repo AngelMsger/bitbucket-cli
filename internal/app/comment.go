@@ -99,6 +99,11 @@ func newCommentAddCmd(s *appState) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if cmd.Flags().Changed("content") && contentFile != "" {
+				return cerrors.New(cerrors.CategoryUsage, "BAD_COMMENT_FLAGS",
+					"--content and --content-file cannot be combined").
+					WithHint("Pass either --content or --content-file (use --content-file for exact bytes).")
+			}
 			if contentFile != "" {
 				b, err := os.ReadFile(contentFile)
 				if err != nil {
@@ -132,6 +137,11 @@ func newCommentAddCmd(s *appState) *cobra.Command {
 				if perr != nil {
 					return cerrors.Wrap(perr, cerrors.CategoryUsage, "BAD_INLINE",
 						"--inline line is not numeric")
+				}
+				if dryRun || !s.readOnly() {
+					if err := apiclient.ValidateMarkdownMentions(client.Flavor(), ref, content); err != nil {
+						return err
+					}
 				}
 				// Resolve the anchor against the file's own structured diff so the
 				// line lands on the requested side (new = post-change by default, old
@@ -171,8 +181,8 @@ func newCommentAddCmd(s *appState) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&prArg, "pr", "", "<workspace>/<repo>/<id> or PR URL")
-	f.StringVar(&content, "content", "", "comment body (Markdown); literal \\n \\t \\r are decoded to real newlines/tabs (use --content-file for exact bytes)")
-	f.StringVar(&contentFile, "content-file", "", "read content from this file (sent as exact bytes, no escape decoding)")
+	f.StringVar(&content, "content", "", "comment body (Markdown; mention users as @\"<username>\" on Data Center or @{<account_id>} on Cloud); literal \\n \\t \\r are decoded to real newlines/tabs (use --content-file for exact bytes)")
+	f.StringVar(&contentFile, "content-file", "", "read content from this file (sent as exact bytes, preserving quotes in @\"<username>\" mentions)")
 	f.StringVar(&inline, "inline", "", "inline anchor as <path>:<line> (line is the new/post-change file line unless --side old)")
 	f.StringVar(&side, "side", "new", "diff side the --inline line refers to: new (post-change) or old (pre-change/removed)")
 	f.IntVar(&replyTo, "reply-to", 0, "reply to this comment ID")
@@ -235,8 +245,8 @@ func newCommentUpdateCmd(s *appState) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&prArg, "pr", "", "<workspace>/<repo>/<id> or PR URL")
-	cmd.Flags().StringVar(&content, "content", "", "new content (Markdown); literal \\n \\t \\r are decoded to real newlines/tabs (use --content-file for exact bytes)")
-	cmd.Flags().StringVar(&contentFile, "content-file", "", "read new content from this file (sent as exact bytes, no escape decoding)")
+	cmd.Flags().StringVar(&content, "content", "", "new content (Markdown; mention users as @\"<username>\" on Data Center or @{<account_id>} on Cloud); literal \\n \\t \\r are decoded to real newlines/tabs (use --content-file for exact bytes)")
+	cmd.Flags().StringVar(&contentFile, "content-file", "", "read new content from this file (sent as exact bytes, preserving quotes in @\"<username>\" mentions)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview the HTTP request without sending it")
 	_ = cmd.MarkFlagRequired("pr")
 	return cmd

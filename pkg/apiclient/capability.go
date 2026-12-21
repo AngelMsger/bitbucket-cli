@@ -29,6 +29,8 @@ const (
 	CapPRListUserFilters Capability = "pr.list-user-filters"
 	// CapCommentReactions: native emoji reactions on PR comments.
 	CapCommentReactions Capability = "comment.reactions"
+	// CapMarkdownMentions: user @mentions in PR descriptions and comments.
+	CapMarkdownMentions Capability = "markdown.mentions"
 )
 
 // SupportLevel describes how a flavor provides a capability.
@@ -110,6 +112,12 @@ var capabilitySupport = map[Capability]map[Flavor]Support{
 		FlavorDataCenter: {Level: SupportNative, Since: "7.7",
 			Before: &Support{Level: SupportEmulated,
 				Reason: "servers before 7.7 have no reactions, only a like; thumbsup is sent as a like and other emoji are rejected"}},
+	},
+	CapMarkdownMentions: {
+		FlavorCloud: {Level: SupportNative,
+			Reason: "Cloud REST 2.0 resolves mentions by Atlassian account_id (@{<account_id>}); bare @name and Data Center @\"<username>\" mentions are rejected"},
+		FlavorDataCenter: {Level: SupportNative,
+			Reason: "Data Center resolves mentions by username and requires double-quoted @\"<username>\" so dotted, hyphenated, or prefix-overlapping names (e.g. @Thomas.Zhuang vs @Thomas) are never split"},
 	},
 }
 

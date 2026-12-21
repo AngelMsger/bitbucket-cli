@@ -86,6 +86,13 @@ up front.
 - Keep HTTP 409 guidance neutral unless the server identifies the cause.
   Preserve the server's message; a closed PR, merge conflict, or existing
   resource must not be relabelled as a version conflict. Test both error shapes.
+- Validate PR Markdown bodies (`comment add|update`, `pr create|update|decline`,
+  `pr review`) through `apiclient.ValidateMarkdownMentions` (`CapMarkdownMentions`)
+  before writes: Data Center requires double-quoted `@"<username>"` so dotted or
+  spaced usernames never split onto shorter prefix accounts, Cloud requires
+  `@{<account_id>}`, and errors carry `user list` discovery `next_steps`. Keep
+  non-mention text fields (PR titles, merge commit messages, repo descriptions)
+  exempt.
 - Never commit `.env`, credentials, tokens, or build artifacts.
 
 ## Shared packages — agent-cli-kit

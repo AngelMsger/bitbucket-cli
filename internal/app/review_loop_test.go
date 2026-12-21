@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/angelmsger/bitbucket-cli/pkg/apiclient"
 	cerrors "github.com/angelmsger/bitbucket-cli/pkg/errors"
 	"github.com/spf13/cobra"
 )
@@ -609,5 +610,64 @@ func TestHumanReplyFilterAcrossCloudPages(t *testing.T) {
 		if err != nil || !strings.Contains(out, `"id": 1`) || strings.Contains(out, `"is_self"`) {
 			t.Fatalf("ordinary listing with unknown identity: %s, %v", out, err)
 		}
+	}
+}
+
+func TestPRUpdateDescriptionFileAndMentionGuards(t *testing.T) {
+	var hits int32
+	var sentDesc string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/1.0/projects/PROJ/repos/demo/pull-requests/1":
+			_, _ = w.Write([]byte(`{"id":1,"version":4,"title":"t","description":"old"}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/rest/api/1.0/projects/PROJ/repos/demo/pull-requests/1":
+			var body struct {
+				Description string `json:"description"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sentDesc = body.Description
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "version": 5, "description": body.Description})
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+
+	descBody := "Reviewed with @\"Thomas.Zhuang\" and kept `@Override` plus literal \\n intact.\n"
+	descPath := filepath.Join(t.TempDir(), "desc.md")
+	if err := os.WriteFile(descPath, []byte(descBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Combining --description and --description-file fails before network.
+	_, _, err := runCommandCaptureBoth(t, false, "", srv.URL, "datacenter",
+		"pr", "update", "PROJ/demo/1", "--description", "x", "--description-file", descPath)
+	if err == nil || cerrors.AsCLIError(err).Code != "BAD_PR_FLAGS" {
+		t.Fatalf("want BAD_PR_FLAGS, got %v", err)
+	}
+	if atomic.LoadInt32(&hits) != 0 {
+		t.Fatalf("expected 0 HTTP requests on BAD_PR_FLAGS, got %d", hits)
+	}
+
+	// Inline comment with unquoted @Thomas.Zhuang fails before fetching PR diff when writes or --dry-run are active,
+	// while read-only mode without --dry-run still returns READONLY_BLOCKED.
+	_, _, err = runCommandCaptureBoth(t, false, "", srv.URL, "datacenter",
+		"comment", "add", "--pr", "PROJ/demo/1", "--inline", "main.go:10", "--content", "cc @Thomas.Zhuang")
+	if err == nil || cerrors.AsCLIError(err).Code != apiclient.CodeUnquotedMention {
+		t.Fatalf("want %s on inline comment add, got %v", apiclient.CodeUnquotedMention, err)
+	}
+	if atomic.LoadInt32(&hits) != 0 {
+		t.Fatalf("expected 0 HTTP requests before inline diff fetch when mention is invalid, got %d", hits)
+	}
+
+	// pr update --description-file sends exact bytes including quoted @"Thomas.Zhuang".
+	if _, _, err := runCommandCaptureBoth(t, false, "", srv.URL, "datacenter",
+		"--format", "json", "pr", "update", "PROJ/demo/1", "--description-file", descPath); err != nil {
+		t.Fatalf("pr update --description-file failed: %v", err)
+	}
+	if sentDesc != descBody {
+		t.Fatalf("sentDesc = %q, want %q", sentDesc, descBody)
 	}
 }

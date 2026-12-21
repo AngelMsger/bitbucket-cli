@@ -363,8 +363,8 @@ authentication; use whoami to check.</p>
       <table>
         <thead><tr><th>Flag</th><th>Default</th><th>Description</th></tr></thead>
         <tbody>
-        <tr><td><code>--content</code></td><td></td><td>comment body (Markdown); literal \n \t \r are decoded to real newlines/tabs (use --content-file for exact bytes)</td></tr>
-        <tr><td><code>--content-file</code></td><td></td><td>read content from this file (sent as exact bytes, no escape decoding)</td></tr>
+        <tr><td><code>--content</code></td><td></td><td>comment body (Markdown; mention users as @&#34;&lt;username&gt;&#34; on Data Center or @{&lt;account_id&gt;} on Cloud); literal \n \t \r are decoded to real newlines/tabs (use --content-file for exact bytes)</td></tr>
+        <tr><td><code>--content-file</code></td><td></td><td>read content from this file (sent as exact bytes, preserving quotes in @&#34;&lt;username&gt;&#34; mentions)</td></tr>
         <tr><td><code>--dry-run</code></td><td><code>false</code></td><td>preview the HTTP request without sending it</td></tr>
         <tr><td><code>--inline</code></td><td></td><td>inline anchor as &lt;path&gt;:&lt;line&gt; (line is the new/post-change file line unless --side old)</td></tr>
         <tr><td><code>--pr</code></td><td></td><td>&lt;workspace&gt;/&lt;repo&gt;/&lt;id&gt; or PR URL</td></tr>
@@ -473,8 +473,8 @@ by `comment list` and `pr threads`.</p>
       <table>
         <thead><tr><th>Flag</th><th>Default</th><th>Description</th></tr></thead>
         <tbody>
-        <tr><td><code>--content</code></td><td></td><td>new content (Markdown); literal \n \t \r are decoded to real newlines/tabs (use --content-file for exact bytes)</td></tr>
-        <tr><td><code>--content-file</code></td><td></td><td>read new content from this file (sent as exact bytes, no escape decoding)</td></tr>
+        <tr><td><code>--content</code></td><td></td><td>new content (Markdown; mention users as @&#34;&lt;username&gt;&#34; on Data Center or @{&lt;account_id&gt;} on Cloud); literal \n \t \r are decoded to real newlines/tabs (use --content-file for exact bytes)</td></tr>
+        <tr><td><code>--content-file</code></td><td></td><td>read new content from this file (sent as exact bytes, preserving quotes in @&#34;&lt;username&gt;&#34; mentions)</td></tr>
         <tr><td><code>--dry-run</code></td><td><code>false</code></td><td>preview the HTTP request without sending it</td></tr>
         <tr><td><code>--pr</code></td><td></td><td>&lt;workspace&gt;/&lt;repo&gt;/&lt;id&gt; or PR URL</td></tr>
         </tbody>
@@ -853,8 +853,8 @@ with both Cloud and Data Center).</p>
         <tbody>
         <tr><td><code>--close-source-branch</code></td><td><code>false</code></td><td>close the source branch on merge</td></tr>
         <tr><td><code>--default-reviewers</code></td><td><code>true</code></td><td>resolve effective default reviewers when --reviewer is omitted; use --default-reviewers=false to skip</td></tr>
-        <tr><td><code>--description</code></td><td></td><td>PR description (Markdown); literal \n \t \r are decoded to real newlines/tabs (use --description-file for exact bytes)</td></tr>
-        <tr><td><code>--description-file</code></td><td></td><td>read description from this file (sent as exact bytes, no escape decoding)</td></tr>
+        <tr><td><code>--description</code></td><td></td><td>PR description (Markdown; mention users as @&#34;&lt;username&gt;&#34; on Data Center or @{&lt;account_id&gt;} on Cloud); literal \n \t \r are decoded to real newlines/tabs (use --description-file for exact bytes)</td></tr>
+        <tr><td><code>--description-file</code></td><td></td><td>read description from this file (sent as exact bytes, preserving quotes in @&#34;&lt;username&gt;&#34; mentions)</td></tr>
         <tr><td><code>--dry-run</code></td><td><code>false</code></td><td>preview the HTTP request without sending it</td></tr>
         <tr><td><code>--repo</code></td><td></td><td>&lt;workspace&gt;/&lt;repo&gt;</td></tr>
         <tr><td><code>--reviewer</code></td><td><code>[]</code></td><td>reviewer UUID (Cloud) or username (DC); repeatable; omit to use effective defaults</td></tr>
@@ -882,7 +882,7 @@ sets the optional decline comment.</p>
         <thead><tr><th>Flag</th><th>Default</th><th>Description</th></tr></thead>
         <tbody>
         <tr><td><code>--dry-run</code></td><td><code>false</code></td><td>preview the HTTP request without sending it</td></tr>
-        <tr><td><code>--message</code></td><td></td><td>decline message; literal \n \t \r are decoded to real newlines/tabs</td></tr>
+        <tr><td><code>--message</code></td><td></td><td>decline message (Markdown; mention users as @&#34;&lt;username&gt;&#34; on Data Center or @{&lt;account_id&gt;} on Cloud); literal \n \t \r are decoded to real newlines/tabs</td></tr>
         <tr><td><code>--yes</code></td><td><code>false</code></td><td>confirm declining</td></tr>
         </tbody>
       </table>
@@ -1079,10 +1079,12 @@ verdict in two phases.
 
 Phase 1 validates everything before sending any write request: checks
 `--expected-source-commit` (PR_HEAD_MOVED), `--expected-destination-branch`
-and `--expected-destination-commit` (PR_TARGET_MOVED), fetches the diff once,
-resolves every inline comment anchor, plans any `resolve_comments`, and
-verifies the vote target (including Data Center&#39;s confirmed NEEDS_WORK guard
-for `withdraw-request-changes`). Any validation error aborts with zero writes.
+and `--expected-destination-commit` (PR_TARGET_MOVED), validates Markdown
+`@` mentions (`@&#34;&lt;username&gt;&#34;` on Data Center, `@{&lt;account_id&gt;}` on Cloud),
+fetches the diff once, resolves every inline comment anchor, plans any
+`resolve_comments`, and verifies the vote target (including Data Center&#39;s
+confirmed NEEDS_WORK guard for `withdraw-request-changes`). Any validation
+error aborts with zero writes.
 
 Phase 2 posts comments and resolves threads sequentially, rechecks source and
 destination baselines immediately before voting (Bitbucket REST APIs have no
@@ -1105,7 +1107,7 @@ Explicit CLI flags override fields in `--input`.</p>
         <tr><td><code>--expected-destination-branch</code></td><td></td><td>abort with PR_TARGET_MOVED if the remote PR destination branch does not match this branch name</td></tr>
         <tr><td><code>--expected-destination-commit</code></td><td></td><td>abort with PR_TARGET_MOVED if the remote PR destination commit does not match this SHA</td></tr>
         <tr><td><code>--expected-source-commit</code></td><td></td><td>abort with PR_HEAD_MOVED if the remote PR source commit does not match this SHA</td></tr>
-        <tr><td><code>--input</code></td><td></td><td>JSON or YAML file describing comments, resolve_comments, and optional verdict/expected_* fields; use &#39;-&#39; for stdin</td></tr>
+        <tr><td><code>--input</code></td><td></td><td>JSON or YAML file describing comments (mention users as @&#34;&lt;username&gt;&#34; on Data Center or @{&lt;account_id&gt;} on Cloud), resolve_comments, and optional verdict/expected_* fields; use &#39;-&#39; for stdin</td></tr>
         <tr><td><code>--verdict</code></td><td></td><td>approve | request-changes | withdraw-request-changes | unapprove | comment-only</td></tr>
         </tbody>
       </table>
@@ -1183,7 +1185,8 @@ reply).</p>
       <table>
         <thead><tr><th>Flag</th><th>Default</th><th>Description</th></tr></thead>
         <tbody>
-        <tr><td><code>--description</code></td><td></td><td>new description; literal \n \t \r are decoded to real newlines/tabs</td></tr>
+        <tr><td><code>--description</code></td><td></td><td>new description (Markdown; mention users as @&#34;&lt;username&gt;&#34; on Data Center or @{&lt;account_id&gt;} on Cloud); literal \n \t \r are decoded to real newlines/tabs (use --description-file for exact bytes)</td></tr>
+        <tr><td><code>--description-file</code></td><td></td><td>read new description from this file (sent as exact bytes, preserving quotes in @&#34;&lt;username&gt;&#34; mentions)</td></tr>
         <tr><td><code>--dry-run</code></td><td><code>false</code></td><td>preview the HTTP request without sending it</td></tr>
         <tr><td><code>--reviewer</code></td><td><code>[]</code></td><td>replace reviewer list (repeatable)</td></tr>
         <tr><td><code>--title</code></td><td></td><td>new title</td></tr>
